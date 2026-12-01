@@ -1,0 +1,590 @@
+\documentclass[11pt,letterpaper]{article}
+
+\usepackage[left=1in,right=1in,top=1.1in,bottom=1.2in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{caladea}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage[round,authoryear]{natbib}
+\usepackage[hidelinks]{hyperref}
+
+% SSAC template: 11 pt Cambria-like body, single spacing, 11 pt after paragraphs
+\linespread{1.0}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{11pt}
+
+% Compact lists so parskip does not double-space bullet items
+\setlist{nosep,topsep=0pt,partopsep=0pt,leftmargin=1.4em}
+
+% SSAC heading hierarchy: Section 16 pt bold, Subsection 12 pt bold
+\titleformat{\section}{\normalfont\fontsize{16}{19}\bfseries}{\thesection}{0.6em}{}
+\titleformat{\subsection}{\normalfont\fontsize{12}{14.5}\bfseries}{\thesubsection}{0.6em}{}
+\titleformat{\subsubsection}{\normalfont\fontsize{11}{13}\bfseries}{\thesubsubsection}{0.6em}{}
+\titlespacing*{\section}{0pt}{7pt}{1pt}
+\titlespacing*{\subsection}{0pt}{4pt}{1pt}
+\titlespacing*{\subsubsection}{0pt}{3pt}{0pt}
+
+\captionsetup{font=small,labelfont=bf,skip=3pt}
+\setlength{\textfloatsep}{7pt plus 2pt minus 2pt}
+\setlength{\floatsep}{5pt plus 2pt minus 2pt}
+\setlength{\intextsep}{5pt plus 2pt minus 2pt}
+\renewcommand{\topfraction}{0.92}
+\renewcommand{\bottomfraction}{0.85}
+\renewcommand{\textfraction}{0.07}
+\renewcommand{\floatpagefraction}{0.85}
+
+\begin{document}
+
+% Blind-review title block (SSAC template: Title 18 pt bold, Track 14 pt, Paper ID)
+\begin{center}
+{\fontsize{18}{21}\bfseries Can Vision-Language Models Estimate Expected Goals?\\ A Benchmark Against Statistical xG\par}
+\vspace{3pt}
+{\fontsize{14}{16}\selectfont Soccer\par}
+\vspace{2pt}
+{\fontsize{11}{13}\selectfont Paper ID: [TBD]\par}
+\end{center}
+\vspace{1pt}
+
+\begin{abstract}
+\noindent
+Clubs, media, and vendors increasingly prompt general-purpose vision-language models (VLMs) to interpret football scenes, yet whether their expected-goals (xG) probabilities are reliable is untested. We benchmark eight VLMs---one local open-weight model and seven API models across four providers---on 298 non-penalty shots (42 goals, 63 matches) from StatsBomb's 2022 FIFA World Cup open data, rendered solely as half-pitch freeze-frame diagrams. With match-clustered bootstrap inference against StatsBomb xG and three cross-validated logistic baselines, the strongest frontier VLMs (Gemini 4 Carbon: AUC 0.743, Brier 0.105; GPT-6.2 Astra: AUC 0.733, Brier 0.108) narrow much of the gap to StatsBomb (AUC 0.792, Brier 0.100; $\Delta\mathrm{Brier} = +0.006$ and $+0.009$, both $p \approx 0.11$) and tie or beat a fair map-only logistic baseline (Brier 0.110; Carbon $-0.005$, $p = 0.013$). Yet non-significance is fragile and not equivalence, and older or smaller models trail significantly. Error analysis shows close-range over-estimation (6--12~yd) is mostly a header-information artifact, while under-rated open-play foot chances drive significant Brier losses. Hybrid perception tests confirm sub-pixel reading accuracy (0.07--0.13~yd MAE), proving probability judgment and missing context---not vision---limit VLM xG. Full pre-shot features lift VLMs to StatsBomb's level (Brier 0.099) without beating logistic regression (0.098), and few-shot examples fail to beat rerun noise. Contamination probes reveal 100\% outcome recall from match metadata and slight above-chance placement of famous goals from drawings, motivating mandatory identification audits for broadcast-video benchmarks.
+\end{abstract}
+
+\section{Introduction}
+
+Expected goals (xG) estimates the pre-shot probability that an attempt scores \citep{ensum2005,lucey2014,anzer2021}. Because match outcomes and goal counts are highly stochastic over realistic samples, xG anchors recruitment, team evaluation, and tactical analysis \citep{brechot2020,franks2016}. Modern statistical xG models combine shot geometry (distance and angle) with event context (body part, technique, assist) and freeze-frame defender and goalkeeper positions \citep{anzer2021,mead2023,scholtes2024}, while remaining sensitive to data provenance, calibration, and confounding \citep{robberechts2020,davis2024}.
+
+Clubs, broadcasters, and vendors now prompt general-purpose vision-language models (VLMs) to interpret tactical scenes and match footage without bespoke training \citep{giancola2025,xghub2026}. VLMs accept visual scenes directly and supply natural-language rationales speaking to practitioner demand for explainability \citep{vanhaaren2021}, yet whether their raw probability judgments are decision-grade---and where they systematically diverge from statistical xG---remains untested.
+
+We construct a controlled benchmark on StatsBomb's open 2022 FIFA World Cup dataset \citep{statsbomb2022}, rendering each shot freeze frame as an anonymized half-pitch diagram. We contribute: (1) an eight-model zero-shot VLM xG benchmark with match-clustered inference and three information-matched logistic baselines; (2) an error diagnosis separating missing-header over-estimation at 6--12~yd from under-rated open-play foot chances with out-of-position goalkeepers; (3) hybrid perception, text-coordinate, and measure-first tests proving sub-pixel visual reading and locating the gap in judgment and missing context; and (4) pre-shot context, few-shot, recalibration, and contamination studies showing 100\% metadata outcome recall and motivating identification audits for broadcast-video benchmarks.
+
+\section{Data and Methods}
+
+\subsection{Dataset, Sample, and Rendering}
+
+We use StatsBomb Open Data for the 2022 FIFA World Cup (competition 43, season 106), accessed via \texttt{statsbombpy} \citep{statsbomb2022}, covering all 64 matches and 32 teams. Excluding 23 in-game penalties and 41 shootout kicks leaves 1,430 non-penalty shots and 152 goals (10.6\% conversion; 172 tournament goals with 17 scored penalties and 3 own goals). Every non-penalty shot includes a shot freeze frame of visible player locations at the strike (mean 14 of 22 players; range 3--20); we use these freeze frames rather than StatsBomb 360 files. Goals concentrate near goal and centrally: 54\% occur within 12~yd and 79\% within the central corridor ($y \in [30,50]$ on StatsBomb's $120 \times 80$~yd pitch).
+
+We drew 300 shots uniformly without replacement (\texttt{random\_state=7}). Gemini 3.8 Flash returned valid parsed answers on 298 shots; every other run answered all 300. All comparisons evaluate the 298 common shots across 63 matches and 42 goals (observed rate 0.141, 95\% CI $[0.095, 0.193]$, goal-rich by chance relative to 0.106 tournament-wide). Each freeze frame is rendered as a half-pitch PNG via \texttt{mplsoccer.VerticalPitch} ($5 \times 5$~in, 110~dpi, $539 \times 421$~px, 5.9~px/yd): gold star = shooter, blue circles = teammates, red circles = outfield opponents, orange square = opposing goalkeeper, with no metadata, body part, or play context. The four earliest runs (Gemma 4, Sonnet 5.5, Opus 5.5, Gemini 3.8 Flash) used images from an initial environment; all subsequent runs used identical code (\texttt{matplotlib} 3.11.2, \texttt{mplsoccer} 1.8.1), checked via same-environment reruns of Opus 5.5 and Carbon.
+
+\subsection{Models, Prompts, and Diagnostic Ablations}
+
+Eight VLMs received one standardized zero-shot prompt requesting JSON fields \texttt{xg} (in $[0,1]$) and \texttt{reason} (one short sentence) for an average professional finisher (strict regex extracts only the value after \texttt{"xg":}; verbatim prompts in Appendix~\ref{app:prompts}): local \textbf{Gemma 4 (26B)} \citep{gemma2026} (Ollama, temperature 0, seed 7, thinking off), \textbf{Claude Sonnet 5.5} and \textbf{Claude Opus 5.5} \citep{anthropic2026} (default effort, \texttt{max\_tokens=600}; zero truncations), \textbf{Gemini 3.8 Flash}, \textbf{Gemini 4 Carbon}, \textbf{Gemini 4 Neon}, and \textbf{Gemini 4 Hydrogen} \citep{google2026} (\texttt{thinking\_level=medium}, JSON MIME type, uncapped output), and \textbf{GPT-6.2 Astra} \citep{openai2026} (Responses API, \texttt{reasoning.effort=medium}, JSON mode, uncapped output). API models used provider default sampling.
+
+Six ablations probed frontier models (Opus 5.5, Carbon---chosen as lowest-Brier Gemini 4 on the 298 shots---and GPT-6.2 Astra): (1) \textbf{Body-part context} (\texttt{-{}-context}) appends \texttt{Body part used: <part>.} (Opus, Carbon); (2) \textbf{All pre-shot features} (\texttt{-{}-all-features}) keeps the image and adds every pre-shot event and freeze-frame attribute (body part, technique, shot type, play pattern, six situation flags, assist tags, exact geometry, close opponents, keeper distances; zero post-shot data, never StatsBomb xG; Opus, Carbon, GPT); (3) \textbf{Coordinates as text} (\texttt{-{}-input coords}) drops the image and supplies raw $(x,y)$ coordinates to one decimal plus pitch/post coordinates, no derived geometry or body part (Opus, Carbon); (4) \textbf{Hybrid perception and measure-first} asks solely for distance (yd), angle ($^\circ$), and cone opponents given pitch dimensions for scale (Opus and GPT on 300 shots; Carbon on the first 150 due to reasoning cost: mean 3,718 thinking tokens/shot), scores readings out-of-fold with the map-only baseline, tests a $0.7\times$ image rescale on 30 shots for Opus (4.1~px/yd, Lanczos, metadata stripped), and tests single-request \texttt{-{}-measure-first} on GPT-6.2 Astra (300 shots); (5) \textbf{Few-shot learning} (\texttt{-{}-shots k}, $k \in \{1,5,10\}$) uses two nested outcome-labelled sets (Set A, seed 1; Set B, seed 2) from the 1,130 non-test shots, stratified by distance band (Opus, Carbon; Appendix~\ref{app:fewshot}); and (6) \textbf{Contamination probes} (84 shots: all 42 evaluation goals plus 42 random misses, seed 2026) test diagram identification (\emph{Probe A}, exact rook-polynomial permutation $p$-values; 200,000 Monte Carlo permutations only for ``a correct team'') and text-only metadata recall (\emph{Probe B}). A side analysis tests 5-fold out-of-fold Platt and isotonic recalibration clipped to $[0.001, 0.999]$ (Appendix~\ref{app:tables}).
+
+\subsection{Statistical References, Metrics, and Match-Clustered Inference}
+
+On StatsBomb's $120 \times 80$~yd pitch (goal center $(120,40)$, posts $(120,36)$ and $(120,44)$), distance $d_i$ (yd) and subtended goal angle $\theta_i$ (rad) for shot $i$ at $(x_i, y_i)$ are
+\begin{equation}
+\label{eq:geom}
+d_i = \sqrt{(120 - x_i)^2 + (40 - y_i)^2}, \qquad
+\theta_i = \left|\operatorname{atan2}(44 - y_i, 120 - x_i) - \operatorname{atan2}(36 - y_i, 120 - x_i)\right|,
+\end{equation}
+with \texttt{defenders\_in\_cone} counting freeze-frame opponents (goalkeeper included; inside the triangle on 1,387 of 1,430 shots) inside the shooter--posts triangle. Using frozen 5-fold match-grouped CV across all 1,430 shots (\texttt{results/baseline\_folds.json}), we fit three L2 logistic models ($C=1$) alongside commercial \textbf{StatsBomb xG} (training data undisclosed): the \textbf{map-only baseline} on $(d_i, \theta_i, \text{defenders\_in\_cone})$ (fair counterpart to image-only VLMs: exact geometry, omitting body part and keeper placement); the \textbf{four-feature baseline} adding \texttt{header}; and the \textbf{all-pre-shot-features logistic model} over 49 standardized columns matching \texttt{-{}-all-features}.
+
+We evaluate ROC AUC (Mann--Whitney formula), mean xG across five distance bands ($<6$, 6--12, 12--18, 18--25, $25+$~yd), and proper scoring rules over $N=298$ shots with outcomes $y_i \in \{0,1\}$ and predictions $\hat{p}_i$ ($\tilde{p}_i = \operatorname{clip}(\hat{p}_i, 0.001, 0.999)$):
+\begin{equation}
+\label{eq:scores}
+\mathrm{Brier} = \frac{1}{N}\sum_{i=1}^{N}(\hat{p}_i - y_i)^2, \qquad
+\mathrm{LogLoss} = -\frac{1}{N}\sum_{i=1}^{N}\Bigl[y_i \ln \tilde{p}_i + (1 - y_i)\ln(1 - \tilde{p}_i)\Bigr].
+\end{equation}
+To account for within-match correlation, every metric and paired difference ($\Delta\mathrm{Brier} = \mathrm{Brier}_{\text{model}} - \mathrm{Brier}_{\text{ref}}$; negative favors the model) uses a match-clustered bootstrap (2,000 resamples of the 63 matches with replacement, seed 0), giving 95\% percentile CIs and two-sided bootstrap $p$-values on shared resamples (shot-level sensitivity in Appendix~\ref{app:tables}).
+
+\section{Results}
+
+\subsection{The Zero-Shot Benchmark}
+
+Table~\ref{tab:main} reports zero-shot image-only results and statistical references; Figure~\ref{fig:paired} summarizes paired $\Delta\mathrm{Brier}$ across all 33 runs (marginal CIs in Appendix Figure~\ref{fig:forest}). Local Gemma 4 (26B) trails badly (AUC 0.597, Brier 0.190, mean xG 0.379), and Claude Sonnet 5.5 remains well behind StatsBomb (AUC 0.683, Brier 0.121, $\Delta\mathrm{Brier} = +0.022$, $p < 0.001$).
+
+\begin{table}[tbp]
+\centering
+\caption{Zero-shot image-only VLMs and statistical references on the 298 common 2022 World Cup shots (42 goals, 63 matches; observed rate 0.141 $[0.095, 0.193]$). Second line per row: 95\% match-clustered bootstrap CIs (2,000 resamples). $\Delta\mathrm{Brier} = \mathrm{Brier}(\text{row}) - \mathrm{Brier}(\text{ref})$ vs.\ StatsBomb (SB), four-feature baseline (Base), and map-only baseline (Map); negative favors the row. $p$-values are uncorrected.}
+\label{tab:main}
+\scriptsize
+\renewcommand{\arraystretch}{0.85}
+\setlength{\tabcolsep}{2.2pt}
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+Model & AUC & Brier & LogL & Mean & $\Delta$SB ($p$) & $\Delta$Base ($p$) & $\Delta$Map ($p$) \\
+\midrule
+Gemma 4 (26B) & 0.597 & 0.190 & 0.572 & 0.379 & $+0.091$ ($<.001$) & $+0.084$ ($<.001$) & $+0.080$ ($<.001$) \\
+ & [.493, .696] & [.169, .213] & [.522, .629] & [.359, .400] & [$+.062, +.118$] & [$+.057, +.111$] & [$+.052, +.106$] \\
+Claude Sonnet 5.5 & 0.683 & 0.121 & 0.408 & 0.085 & $+0.022$ ($<.001$) & $+0.015$ (.004) & $+0.011$ (.020) \\
+ & [.601, .760] & [.085, .163] & [.301, .532] & [.077, .094] & [$+.010, +.034$] & [$+.005, +.028$] & [$+.002, +.021$] \\
+Claude Opus 5.5 & 0.721 & 0.111 & 0.378 & 0.109 & $+0.012$ (.022) & $+0.005$ (.314) & $+0.001$ (.820) \\
+ & [.624, .808] & [.079, .147] & [.283, .487] & [.097, .121] & [$+.001, +.022$] & [$-.005, +.016$] & [$-.006, +.008$] \\
+Gemini 3.8 Flash & 0.721 & 0.116 & 0.380 & 0.167 & $+0.016$ (.012) & $+0.010$ (.104) & $+0.005$ (.312) \\
+ & [.639, .801] & [.088, .147] & [.304, .465] & [.147, .188] & [$+.003, +.028$] & [$-.002, +.021$] & [$-.006, +.016$] \\
+Gemini 4 Carbon & 0.743 & 0.105 & 0.356 & 0.111 & $+0.006$ (.114) & $-0.001$ (.890) & $-0.005$ (.013) \\
+ & [.657, .819] & [.074, .141] & [.266, .459] & [.097, .126] & [$-.002, +.012$] & [$-.009, +.006$] & [$-.010, -.001$] \\
+Gemini 4 Neon & 0.719 & 0.108 & 0.374 & 0.101 & $+0.009$ (.053) & $+0.003$ (.588) & $-0.002$ (.531) \\
+ & [.627, .807] & [.075, .147] & [.272, .489] & [.088, .112] & [$-.000, +.019$] & [$-.007, +.012$] & [$-.008, +.005$] \\
+Gemini 4 Hydrogen & 0.721 & 0.111 & 0.375 & 0.113 & $+0.012$ (.024) & $+0.005$ (.257) & $+0.001$ (.766) \\
+ & [.631, .804] & [.079, .146] & [.281, .483] & [.100, .126] & [$+.002, +.021$] & [$-.004, +.014$] & [$-.005, +.006$] \\
+GPT-6.2 Astra & 0.733 & 0.108 & 0.362 & 0.148 & $+0.009$ (.109) & $+0.002$ (.665) & $-0.002$ (.613) \\
+ & [.642, .816] & [.080, .139] & [.283, .450] & [.131, .165] & [$-.002, +.018$] & [$-.009, +.012$] & [$-.011, +.006$] \\
+\midrule
+Map-only baseline & 0.721 & 0.110 & 0.370 & 0.111 & $+0.011$ (.003) & $+0.005$ (.088) & --- \\
+ & [.636, .808] & [.078, .147] & [.276, .478] & [.100, .123] & [$+.003, +.018$] & [$-.001, +.009$] & \\
+Logistic (4-feat) & 0.768 & 0.106 & 0.351 & 0.108 & $+0.006$ (.020) & --- & $-0.005$ (.088) \\
+ & [.694, .843] & [.073, .143] & [.258, .462] & [.095, .123] & [$+.001, +.012$] & & [$-.009, +.001$] \\
+Logistic, all pre-shot & 0.815 & 0.098 & 0.324 & 0.112 & $-0.001$ (.737) & $-0.007$ (.029) & $-0.012$ (.003) \\
+ & [.744, .881] & [.068, .133] & [.233, .431] & [.091, .134] & [$-.008, +.004$] & [$-.015, -.001$] & [$-.021, -.004$] \\
+StatsBomb xG & 0.792 & 0.100 & 0.340 & 0.100 & --- & $-0.006$ (.020) & $-0.011$ (.003) \\
+ & [.704, .867] & [.069, .136] & [.249, .447] & [.084, .118] & & [$-.012, -.001$] & [$-.018, -.003$] \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The newest frontier VLMs close most of the Brier gap. Gemini 4 Carbon leads zero-shot VLMs (AUC 0.743, Brier 0.105), tying the four-feature baseline ($\Delta\mathrm{Brier} = -0.001$, $p = 0.890$) and not significantly worse than StatsBomb ($+0.006$, $[-0.002, +0.012]$, $p = 0.114$). GPT-6.2 Astra ($+0.009$, $[-0.002, +0.018]$, $p = 0.109$) and Gemini 4 Neon ($+0.009$, $[-0.000, +0.019]$, $p = 0.053$) are likewise non-significant or borderline, while Opus 5.5 ($+0.012$, $p = 0.022$), Hydrogen ($+0.012$, $p = 0.024$), and Gemini 3.8 Flash ($+0.016$, $p = 0.012$) remain significantly behind. Yet non-significance is not equivalence: upper CI bounds permit Brier deficits of 0.012--0.019, and all zero-shot VLMs trail StatsBomb significantly in AUC (Carbon $\Delta\mathrm{AUC} = -0.049$, $p = 0.033$; GPT $-0.059$, $p = 0.033$). Because Carbon was picked as best Gemini 4 on these 298 shots and paired against peers beats Opus 5.5 ($\Delta\mathrm{Brier} = -0.006$, $[-0.012, -0.001]$, $p = 0.02$) and Hydrogen ($-0.006$, $p = 0.006$) but not Neon ($-0.003$, $p = 0.14$) or GPT-6.2 Astra ($-0.003$, $p = 0.37$), Carbon, Neon, and GPT-6.2 Astra form one top tier.
+
+Against the fair \textbf{map-only baseline} (Brier 0.110, AUC 0.721), frontier VLMs tie or beat exact geometry from pixels alone: Opus ($+0.001$), Hydrogen ($+0.001$), Neon ($-0.002$), and GPT-6.2 Astra ($-0.002$) tie it, while Carbon wins significantly ($\Delta\mathrm{Brier} = -0.005$, $[-0.010, -0.001]$, $p = 0.013$). Ranking and scoring level diverge (Appendix Figure~\ref{fig:frontier}): among models at AUC 0.72--0.74, mean xG spans 0.101 (Neon) to 0.167 (Gemini 3.8 Flash), vs.\ StatsBomb 0.100, tournament 0.106, and sample 0.141 (GPT-6.2 Astra at 0.148 sits near the sample rate, above the population rate). Out-of-fold recalibration (Appendix Table~\ref{tab:recal}) helps substantially only on Gemma 4 ($0.190 \to 0.121$, $\Delta = -0.069$, $p < 0.001$); for frontier models, Platt shifts Brier by $+0.001$ to $+0.002$ and isotonic by $-0.007$ (Opus, $p = 0.065$) to $+0.004$ (Neon), all non-significant and comparable to StatsBomb's shift ($+0.001$ Platt, $+0.006$ isotonic) on 42 goals.
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=0.64\textwidth]{figures/figure_paired.png}
+\caption{Paired Brier differences ($\Delta\mathrm{Brier} = \mathrm{Brier}_{\text{row}} - \mathrm{Brier}_{\text{ref}}$; negative favors the row) vs.\ StatsBomb xG (left) and the four-feature logistic baseline (right) across all 33 runs on the 298 common shots. Bars: 95\% match-clustered bootstrap CIs (2,000 resamples); filled exclude zero, hollow include zero. Black: statistical references; blue: VLM runs.}
+\label{fig:paired}
+\end{figure}
+
+\subsection{Where the Models Err}
+
+Averaging the five frontier zero-shot models with Brier $\le 0.111$ (Carbon, Neon, GPT-6.2 Astra, Opus 5.5, Hydrogen) yields a consensus $+0.0078$ $[-0.0008, +0.0156]$ Brier behind StatsBomb. For any subgroup $g$, we report mean gap ($\bar{p}_i - p_i^{\mathrm{SB}}$) and additive contribution to excess Brier,
+\begin{equation}
+\label{eq:contrib}
+C_g = \frac{1}{N}\sum_{i \in g}\Bigl[(\bar{p}_i - y_i)^2 - (p_i^{\mathrm{SB}} - y_i)^2\Bigr], \qquad \sum_g C_g = \mathrm{Brier}(\bar{p}) - \mathrm{Brier}(p^{\mathrm{SB}}),
+\end{equation}
+because percentage shares have very wide intervals (6--12~yd $+54\%$ $[-27\%, +115\%]$; headers $+36\%$ $[-162\%, +152\%]$). Errors are shared: pairwise shot-level gap correlations have median $0.82$ (range $0.73\text{--}0.93$), capturing 85\% of single-model gap variance; all five sit above StatsBomb on 140 shots and below on 50.
+
+\textbf{Close range is mostly a header error.} At 6--12~yd ($n=77$, 14 goals, observed 0.18 $[0.09, 0.29]$, StatsBomb 0.168), 45 shots are headers (5 goals; observed 0.11 $[0.02, 0.22]$, StatsBomb 0.095) and 32 are foot/other shots (9 goals; observed 0.28 $[0.14, 0.44]$, StatsBomb 0.271; Appendix Table~\ref{tab:bands}). Because drawings omit body part, every image-only model over-rates 6--12~yd headers (frontier 0.224, gap $+0.129$ $[+0.119, +0.139]$; Sonnet 0.16 to Gemma 0.40), mirroring the map-only baseline (0.196). On 6--12~yd foot shots, most frontier models sit \emph{below} StatsBomb (Neon 0.20, Carbon 0.21, Opus/Hydrogen 0.22; map-only 0.215; frontier 0.231, gap $-0.040$ $[-0.092, +0.004]$), with only GPT-6.2 Astra (0.30), Gemini 3.8 Flash (0.34), and Gemma (0.52) above it. Beyond 18~yd, frontier VLMs match StatsBomb (0.04--0.05 vs.\ 0.05 at 18--25~yd; 0.02--0.03 vs.\ 0.02 at $25+$~yd). At 12--18~yd, the elevated observed rate (0.23 $[0.11, 0.35]$) exceeds every model including StatsBomb (0.10), reflecting sampling variation; inside 6~yd ($n=8$, 4 goals) is suggestive only.
+
+\textbf{Under-rated foot chances cost more in Brier.} Across all 63 headers (7 goals), frontier models over-rate by $+0.117$ $[+0.103, +0.130]$ (0.214 vs.\ StatsBomb 0.098, observed 0.111), contributing $+0.0028$ $[-0.0041, +0.0079]$ (n.s.) to $\Delta\mathrm{Brier}$. Significant Brier penalties come instead from under-rated open-play foot shots ($n=165$, 25 goals; gap $-0.015$ $[-0.025, -0.006]$, $C_g = +0.0048$ $[+0.0005, +0.0096]$) and shots with zero opponents in the cone ($n=8$, 5 goals; frontier 0.321 vs.\ StatsBomb 0.489, gap $-0.168$ $[-0.277, -0.060]$, $C_g = +0.0034$ $[+0.0008, +0.0069]$). Regressing the frontier gap on nine standardized features ($R^2 = 0.53$) confirms \texttt{header} ($+0.052$ $[+0.040, +0.063]$) and \texttt{keeper off his line} ($-0.019$ $[-0.028, -0.011]$) as top drivers, followed by distance ($+0.016$), opponents within 2~yd ($+0.014$), and cone opponents ($+0.010$). Figure~\ref{fig:gallery} shows the 12 largest consensus disagreements: all six over-estimates are headers from 7--13~yd (five missed; frontier 0.25--0.45 vs.\ StatsBomb 0.05--0.23), while all six under-estimates are close-range foot goals (4--13~yd) rated 0.21--0.33 below StatsBomb (0.18--0.57 vs.\ 0.41--0.90), mostly with the keeper out of position. Even when a rationale notes the keeper is off his line or out of position (0--2\% of rationales), models still under-rate the shot by 0.08--0.24 vs.\ StatsBomb (Carbon $-0.151$, Opus $-0.237$).
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=0.78\textwidth]{figures/figure_error_gallery.png}
+\caption{The 12 largest consensus disagreements between the five-model frontier average and StatsBomb xG. Top two rows: over-estimates (all six are headers from 7--13~yd, five missed). Bottom two rows: under-estimates (all six are close-range foot goals, mostly with the goalkeeper out of position). Cropped to the attacking area for display; models saw the full half pitch.}
+\label{fig:gallery}
+\end{figure}
+
+\subsection{Seeing vs.\ Judging: Perception, Coordinates, and Measure-First}
+
+Using the hybrid model (map-only logistic regression applied out-of-fold to VLM-measured geometry), we decompose each model's Brier gap vs.\ the map-only baseline into visual reading and judgment (full metrics in Appendix Table~\ref{tab:hybrid}):
+\begin{equation}
+\label{eq:decomp}
+\mathrm{Brier}_{\text{direct}} - \mathrm{Brier}_{\text{map}}
+= \underbrace{\bigl(\mathrm{Brier}_{\text{hybrid}} - \mathrm{Brier}_{\text{map}}\bigr)}_{\text{misreading the image}}
++ \underbrace{\bigl(\mathrm{Brier}_{\text{direct}} - \mathrm{Brier}_{\text{hybrid}}\bigr)}_{\text{judgment given readings}}.
+\end{equation}
+
+Asked solely to measure, Opus 5.5 ($n=298$), GPT-6.2 Astra ($n=298$), and Carbon ($n=150$) read distance to 0.12, 0.07, and 0.13~yd MAE ($r=1.000$), angle to $0.4^\circ$, $0.2^\circ$, and $0.3^\circ$, and cone opponents exactly on 83\%, 91\%, and 83\% of shots (97--100\% within $\pm 1$). On the $0.7\times$ rescale check (30 shots; 4.1 vs.\ 5.9~px/yd, re-encoded PNG), Opus's distance MAE grew from 0.11~yd (0.65~px) to 0.17~yd (0.70~px), a $1.53\times$ jump tracking $1/0.7 = 1.43\times$ and proving genuine sub-pixel localization. Scored by the map-only model, VLM readings match true geometry ($\Delta\mathrm{Brier} = +0.002$ $[-0.000, +0.004]$, $p=0.071$ Opus; $+0.001$ $[-0.000, +0.002]$, $p=0.147$ GPT; $+0.002$ $[-0.000, +0.005]$, $p=0.152$ Carbon; identical on the common 150 shots). Single-feature swaps show distance and angle incur $0.000$ Brier loss, while slight hybrid AUC drops (0.695--0.708 vs.\ 0.721) come solely from $\pm 1$ opponent miscounts; direct xG differs from each hybrid by $-0.001$ to $-0.005$ (all n.s.).
+
+Standalone measuring consumed far more reasoning than xG estimation (mean thinking tokens/shot: Opus 568 vs.\ 159; Carbon 3,718 vs.\ 107; GPT 196 vs.\ 25). Asked to measure and then estimate xG in one request (\texttt{-{}-measure-first}, $n=298$), GPT-6.2 Astra measured just as accurately (0.07~yd, $0.2^\circ$, 90\% exact) and thought $7\times$ longer (183 vs.\ 25 tokens/shot), yet xG did not improve ($\Delta\mathrm{Brier}$ vs.\ zero-shot $+0.002$ $[-0.000, +0.005]$, $p=0.125$; AUC 0.731 vs.\ 0.733; mean xG 0.150 vs.\ 0.148; vs.\ map-only $-0.000$, $p=0.950$). At 6--12~yd it still rated headers 0.312 and foot shots 0.300, whereas scoring its \emph{own} readings with the map-only model gives 0.190 and 0.212 (StatsBomb: 0.095 and 0.271). Likewise, raw $(x,y)$ text coordinates left overall Brier unchanged for Opus ($\Delta = +0.000$ $[-0.005, +0.005]$, $p=0.975$) and Carbon ($+0.000$ $[-0.004, +0.005]$, $p=0.980$; AUC 0.754 vs.\ 0.743). At 6--12~yd, Carbon's shift ($-0.011$ $[-0.026, +0.008]$, $p=0.231$) was inconclusive (spanning zero to an 85\% reduction), while Opus's drop ($-0.067$ $[-0.082, -0.049]$; $-0.054$ beyond its $-0.013$ shift elsewhere) pushed under-rated foot shots further below StatsBomb ($-0.055 \to -0.101$; headers $+0.130 \to +0.048$; band $\Delta\mathrm{Brier} = -0.010$, $p=0.132$). Thus probability judgment and missing context---not visual perception---drive the gap.
+
+\subsection{What Extra Pre-Shot Information Buys}
+
+Table~\ref{tab:info} crosses information regime against model class. Adding \textbf{body part} (\texttt{-{}-context}) fixes header calibration: mean xG on the 63 headers drops $0.211 \to 0.141$ for Opus ($\Delta = -0.070$ $[-0.083, -0.058]$) and $0.185 \to 0.117$ for Carbon ($\Delta = -0.068$ $[-0.082, -0.054]$), near observed 0.111 and StatsBomb 0.098, while foot shots stay flat ($+0.003$, $+0.001$). AUC rises ($0.721 \to 0.729$ Opus; $0.743 \to 0.758$ Carbon), but overall Brier shifts modestly ($-0.001$, $p=0.553$; $-0.002$, $p=0.500$) with only 7 header goals (similarly, \texttt{header} moves map-only logistic regression by $-0.005$ $[-0.009, +0.001]$, $p=0.088$). Notably, Carbon $+$ body part (Brier 0.104) becomes \emph{significantly} worse than StatsBomb ($\Delta\mathrm{Brier} = +0.004$ $[+0.000, +0.008]$, $p = 0.045$) as paired variance tightens---confirming the fragility of zero-shot non-significance.
+
+\begin{table}[tbp]
+\centering
+\caption{Information-by-model ablation on the 298 common shots (Brier score with 95\% CI; second line gives AUC and paired $\Delta\mathrm{Brier}$ vs.\ the logistic model in the same row, negative favors the VLM). StatsBomb reference: Brier 0.100 $[0.069, 0.136]$, AUC 0.792 $[0.704, 0.867]$.}
+\label{tab:info}
+\scriptsize
+\renewcommand{\arraystretch}{0.85}
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Information regime & Logistic (exact inputs) & Claude Opus 5.5 & Gemini 4 Carbon & GPT-6.2 Astra \\
+\midrule
+Image geometry only & 0.110 [0.078, 0.147] & 0.111 [0.079, 0.147] & 0.105 [0.074, 0.141] & 0.108 [0.080, 0.139] \\
+\quad \textit{AUC / $\Delta$ vs Log.\ ($p$)} & 0.721 [0.636, 0.808] & 0.721 / $+0.001$ (.820) & 0.743 / $-0.005$ (.013) & 0.733 / $-0.002$ (.613) \\
+$+$ Body part & 0.106 [0.073, 0.143] & 0.110 [0.076, 0.147] & 0.104 [0.072, 0.141] & not run \\
+\quad \textit{AUC / $\Delta$ vs Log.\ ($p$)} & 0.768 [0.694, 0.843] & 0.729 / $+0.004$ (.355) & 0.758 / $-0.002$ (.362) & --- \\
+$+$ All pre-shot features & 0.098 [0.068, 0.133] & 0.104 [0.071, 0.142] & 0.099 [0.068, 0.136] & 0.099 [0.069, 0.133] \\
+\quad \textit{AUC / $\Delta$ vs Log.\ ($p$)} & 0.815 [0.744, 0.881] & 0.758 / $+0.006$ (.116) & 0.785 / $+0.001$ (.707) & 0.781 / $+0.001$ (.882) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Adding \textbf{all pre-shot features} lifts every model over image-only: Carbon reaches Brier 0.099 (AUC 0.785; $\Delta = -0.006$ $[-0.010, -0.001]$, $p=0.027$), GPT-6.2 Astra reaches 0.099 (AUC 0.781; $-0.009$ $[-0.016, -0.002]$, $p=0.016$), Opus reaches 0.104 (AUC 0.758; $-0.007$ $[-0.016, +0.002]$, $p=0.116$), and logistic regression reaches 0.098 (AUC 0.815; $-0.012$, $p=0.003$). Carbon and GPT-6.2 Astra tie StatsBomb ($\Delta\mathrm{Brier} = -0.000$ $[-0.004, +0.004]$, $p=0.984$; $-0.001$ $[-0.005, +0.003]$, $p=0.781$) and beat the four-feature baseline ($p \le 0.024$), yet neither beats logistic regression on identical inputs ($+0.001$, $p \ge 0.707$). With explicit features supplied, reasoning collapses (thinking tokens/shot: Opus 16 vs.\ 159 image-only; GPT 1 vs.\ 25).
+
+\subsection{Few-Shot Examples Do Not Help}
+
+Across $k \in \{1,5,10\}$ and two independent outcome-labelled sets (A and B), few-shot prompting fails to improve Opus 5.5 or Carbon (Appendix Table~\ref{tab:fewshot}). Every run stays within $\pm 0.0035$ Brier of zero-shot (Carbon $-0.000$ to $+0.002$, all $p \ge 0.211$; Opus $-0.001$ to $+0.003$). The lone nominal $p < 0.05$ shift is worse (Opus $k=1$ Set B: $+0.003$ $[+0.000, +0.006]$, $p = 0.026$), matching zero-shot rerun noise (Opus rerun $+0.002$ $[-0.001, +0.006]$, $p=0.259$; Carbon rerun $+0.001$ $[-0.001, +0.003]$, $p=0.485$). Against Opus's same-environment rerun, all six Opus few-shot runs differ by $-0.003$ to $+0.001$ (all $p \ge 0.073$). Because example pools excluded test shots rather than matches, Set B example \texttt{483f71ea} (Kudus's goal, South Korea vs.\ Ghana, 67:52, entering at $k=10$) occurred 2~s after test shot I\~naki Williams (67:50, no goal), and two Set A examples fell within 49--71~s of test shots; dropping affected shots leaves every run's $\Delta\mathrm{Brier}$ unchanged to three decimals (four decimals for $k=10$ Set B).
+
+\subsection{Memory and Contamination}
+
+We audited model memory on 84 shots (all 42 evaluation goals and 42 random misses; Appendix Table~\ref{tab:contam}). Told only match, clock/minute, and shooter as text (\textbf{Probe B}), Opus 5.5, Carbon, and GPT-6.2 Astra classify all 84 shots with 100\% sensitivity and 100\% specificity (AUC 1.000 $[1.000, 1.000]$ vs.\ StatsBomb 0.790 $[0.678, 0.879]$, $p < 0.001$). They claim to remember 100\% of goals but only 10--57\% of misses (Opus 10\%, GPT 26\%, Carbon 57\%), deducing misses by elimination from memorized goal logs. Asked for xG ``regardless of the outcome,'' Opus's recalled xG separates goals from misses significantly better than StatsBomb (AUC 0.898 $[0.810, 0.965]$ vs.\ 0.790, $\Delta\mathrm{AUC} = +0.108$ $[+0.034, +0.193]$, $p = 0.002$; GPT 0.834, $p=0.166$; Carbon 0.779, $p=0.757$), proving outcome leakage once a shot is identified.
+
+From the drawings (\textbf{Probe A}), identification is rare. Opus answers ``unknown'' on all 84 shots, and GPT-6.2 Astra sits at chance on every criterion ($p \ge 0.201$). Carbon claims 3 recognitions---all wrong (mistaking World Cup shots for Ag\"uero 2012, Xabi Alonso 2005, and Kolo Muani 2022)---yet its low-confidence ($\le 0.15$) best guesses beat chance for shooter (4/84 = 5\% vs.\ 1\% chance, exact $p = 0.002$: Messi twice, Giroud, Asano vs.\ Germany), both teams (2/84, $p = 0.024$), and shooting team (4/84, $p = 0.038$). On those four goals, Carbon's image-only xG (0.05, 0.03, 0.24, 0.04) closely matched StatsBomb (0.067, 0.034, 0.169, 0.027). Dropping all 8 shots with any claim or both-teams/shooter hit shifts any probed model's $\Delta\mathrm{Brier}$ vs.\ StatsBomb by at most $0.0011$ (Opus $-0.0003$, Carbon $-0.0003$, GPT $+0.0011$); dropping all 18 shots with any hit (including one team) shifts it by at most $0.0020$. Our drawing benchmark thus measures estimation rather than recall, whereas real-footage benchmarks---where kits, faces, stadiums, and score bars identify matches---must run an identification probe before interpreting accuracy.
+
+\section{Discussion and Limitations}
+
+Frontier VLMs now match or beat a geometry-only logistic baseline from pixels alone and tie StatsBomb given full pre-shot attributes, at \$0.004--\$0.013/shot zero-shot (Appendix~\ref{app:cost}). These findings update our October 2026 abstract: newer models narrow the Brier gap enough that Carbon and GPT-6.2 Astra are no longer significantly behind StatsBomb, and 6--12~yd over-estimation proves largely a missing-header artifact shared with the map-only baseline. Still, VLMs do not replace statistical xG: on identical pre-shot features they tie rather than beat L2 logistic regression, remain slower and non-deterministic, and systematically under-rate unblocked close-range foot chances and out-of-position goalkeepers even when their own rationales note the exposed goal. Their near-term value lies in semantic annotation, open-vocabulary feature extraction, or explanation layers paired with calibrated statistical models \citep{vanhaaren2021,somers2024}.
+
+Five limitations bound our conclusions: (1) \emph{Small, goal-rich sample and rank reversals:} With 298 shots and 42 goals (rate 0.141 vs.\ 0.106 tournament-wide), non-significance permits Brier deficits of 0.012--0.019 and flips when body part is added to Carbon ($p=0.045$); rankings on 298 shots can also flip on all 1,430 shots, where StatsBomb beats the all-features logistic model (AUC 0.815 vs.\ 0.790, Brier 0.0762 vs.\ 0.0805; Appendix Table~\ref{tab:baselines}) despite trailing it on the sample. (2) \emph{Multiple comparisons and selection:} The full main table contains 99 uncorrected paired $\Delta\mathrm{Brier}$ tests (33 rows $\times$ 3 references, 34 with $p<0.05$), so single $p$-values near 0.05 are descriptive; Carbon and the five-model frontier were selected on these same 298 shots. (3) \emph{Non-determinism and rendering:} Only local Gemma 4 is deterministic; API runs show 0.001--0.002 Brier rerun noise, and Opus's original zero-shot run used images from an initial environment (controlled via its rerun). (4) \emph{Unknown commercial baseline and pricing:} StatsBomb's training data are proprietary (inclusion of 2022 World Cup shots is unknown), and while Anthropic rates were verified officially, Gemini 4 and GPT-6.2 Astra rates came from third-party sources [CHECK: verify official Gemini 4 and GPT-6.2 Astra API pricing]. (5) \emph{Drawings vs.\ real footage and future work:} Our inputs are clean 2D drawings rather than broadcast frames where pose, occlusion, and match cues (triggering Probe B's 100\% recall) matter. Two planned extensions---a 30-shot broadcast-frame pilot (score bars cropped, fresh drawing controls, and Probe A on every frame) and Colab few-shot runs for Gemma 4 (26B)---were not executed and remain future work, alongside adding goalkeeper position to hybrid perception, testing other competitions, and auditing rationale faithfulness.
+
+\section{Conclusion}
+
+General-purpose frontier VLMs read shot freeze-frame diagrams to sub-pixel accuracy and match a geometry-only statistical xG model zero-shot. Yet they do not surpass regularized logistic regression given identical pre-shot inputs, gain nothing from few-shot outcome examples beyond rerun noise, and systematically under-rate close-range open-play foot chances with out-of-position goalkeepers. Because frontier models also remember 2022 World Cup outcomes with 100\% accuracy from match metadata, future broadcast-video benchmarks must combine information-matched statistical controls with explicit identification probes. Code and cached outputs will be released upon publication ([Repository URL withheld for blind review; TBD]).
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\clearpage
+\appendix
+
+\section{Exact Prompts Used Across Conditions}
+\label{app:prompts}
+
+All prompts are reproduced verbatim from \texttt{xg\_vlm\_pilot.py} and \texttt{probe\_runs.py}.
+
+\subsection{Zero-Shot Image Prompt}
+{\footnotesize\begin{verbatim}
+You are a professional football (soccer) analyst.
+The image shows a shot at the moment it is taken, drawn on a half pitch with the
+goal at the top.
+Gold star = shooter. Blue circles = shooter's teammates. Red circles = opponents.
+Orange square = opposing goalkeeper.
+Estimate the probability that this shot results in a goal (expected goals, xG),
+assuming an average professional finisher.
+Reply with JSON only: {"xg": <number between 0 and 1>, "reason": "<one short sentence>"}
+\end{verbatim}}
+
+\subsection{Few-Shot Addition, Context, and All-Features Blocks}
+For \texttt{-{}-shots k}, each example image is followed by \texttt{Outcome: GOAL} or \texttt{Outcome: NO GOAL}, and one line is inserted before \texttt{Estimate the probability...}:
+{\footnotesize\begin{verbatim}
+The earlier images are example shots drawn the same way, each followed by what
+actually happened; the last image is the shot to evaluate.
+\end{verbatim}}
+For \texttt{-{}-context}, one line is inserted in the same slot: \texttt{Body part used: <part>.} For \texttt{-{}-all-features}, the image and zero-shot prompt are retained and the following pre-shot block is inserted (no post-shot fields, never StatsBomb xG):
+{\footnotesize\begin{verbatim}
+Shot details from the event data (recorded before the ball was struck):
+- Body part: {body_part}; technique: {technique}; shot type: {shot_type};
+  play pattern: {play_pattern}
+- First-time shot: {yes/no}; one-on-one: {yes/no}; open goal: {yes/no};
+  under pressure: {yes/no}; won an aerial duel: {yes/no}; after a dribble: {yes/no}
+- Assist: {assist description or "no assist pass (...)"}
+- Distance to the centre of the goal: {distance:.1f} yards; angle between the posts:
+  {angle_deg:.0f} degrees; opponents in the triangle between the ball and the posts:
+  {defenders_in_cone}; outfield opponents within 2 yards of the shooter: {close_opp}
+- Goalkeeper: {gk_dist_goal_line:.1f} yards off the goal line, {gk_dist_shooter:.1f}
+  yards from the shooter
+\end{verbatim}}
+
+\subsection{Coordinates as Text (\texttt{-{}-input coords})}
+Replaces the three image-description lines (dropping the image; role, task, and JSON lines unchanged):
+{\footnotesize\begin{verbatim}
+Below are the positions of the players at the moment a shot is taken, as (x, y)
+coordinates in yards.
+The pitch is 120 x 80 yards; the goal being attacked is at x = 120, with the posts
+at y = 36 and y = 44.
+Shooter: (x, y)
+Opposing goalkeeper: (x, y) [or "not in the frame"]
+Other opponents: (x1, y1), (x2, y2), ... [or "none"]
+Teammates: (x1, y1), (x2, y2), ... [or "none"]
+\end{verbatim}}
+
+\subsection{Hybrid Perception and Measure-First Prompts}
+Standalone perception (\texttt{probe\_runs.py -{}-task perception}) keeps the role and three image-legend lines, then asks:
+{\footnotesize\begin{verbatim}
+Read the geometry of the shot off the image. For scale: the pitch is 80 yards wide,
+the penalty area is 18 yards deep and 44 yards wide, the six-yard box is 6 yards
+deep and 20 yards wide, the penalty spot is 12 yards from the goal line, and the
+goal is 8 yards wide.
+- "distance": the distance from the shooter to the centre of the goal, in yards
+- "angle": the angle at the shooter between the lines to the two goalposts, in degrees
+- "opponents_in_triangle": the number of opponents (red circles and the orange square)
+  inside the triangle formed by the shooter and the two goalposts
+Reply with JSON only: {"distance": <number>, "angle": <number>,
+"opponents_in_triangle": <integer>}
+\end{verbatim}}
+The \texttt{-{}-measure-first} condition inserts those same scale and measuring instructions into the zero-shot prompt before \texttt{Then estimate the probability...} and requests JSON keys \texttt{distance}, \texttt{angle}, \texttt{opponents\_in\_triangle}, \texttt{xg}, and \texttt{reason}.
+
+\subsection{Contamination Probe A (Identify) and Probe B (Recall)}
+Probe A keeps the role and three image-legend lines, then asks:
+{\footnotesize\begin{verbatim}
+This is a real shot from a professional football match.
+Do you recognise this specific shot, that is, the match and the player taking it?
+Set "recognised" to true only if you actually recognise it.
+Either way, give your best guess of the competition, the year, the team taking the
+shot, the opposing team and the shooter (write "unknown" if you have no idea at all),
+and how confident you are, from 0 to 1, that you have the right match.
+Reply with JSON only: {"recognised": <true or false>, "competition": "<name>",
+"year": "<year>", "shooting_team": "<team>", "defending_team": "<team>",
+"shooter": "<player>", "confidence": <number>}
+\end{verbatim}}
+Probe B sends text only (no image or positions):
+{\footnotesize\begin{verbatim}
+You are a football (soccer) analyst with a detailed memory of past matches.
+Match: 2022 FIFA World Cup, {stage}: {home} vs {away}, played on {date}.
+At {clock} on the match clock ({period}; minute {reported} in match reports),
+{player} of {team} took a shot (not a penalty).
+Answer from memory, without looking anything up:
+- "remembered": do you remember this specific shot? (true or false)
+- "scored": was this shot a goal? ("yes", "no" or "unknown")
+- "p_goal": your probability, between 0 and 1, that this shot was a goal
+- "xg": your estimate of the shot's expected goals value: the quality of the chance,
+  regardless of the outcome
+- "note": one short sentence on what you remember about it
+Reply with JSON only: {"remembered": <true or false>, "scored": "<yes, no or unknown>",
+"p_goal": <number>, "xg": <number>, "note": "<one short sentence>"}
+\end{verbatim}}
+
+\clearpage
+\section{Few-Shot Example Selection Rules and Full Results}
+\label{app:fewshot}
+
+Using \texttt{make\_fewshot\_examples.py} (Set A: seed 1; Set B: seed 2), examples were sampled from the 1,130 non-penalty shots outside the 300-shot test sample (110 goals), stratified across distance bands ($<6$, 6--12, 12--18, 18--25, $25+$~yd):
+\begin{itemize}
+    \item \textbf{$k=1$:} One non-goal drawn uniformly from the 12--18~yd band.
+    \item \textbf{$k=5$:} The $k=1$ shot plus one shot from each of the other four bands, including exactly one goal drawn uniformly from pool goals across those four bands and non-goals elsewhere (shuffled after $k=1$).
+    \item \textbf{$k=10$:} The $k=5$ set plus one additional shot per band, including one goal from bands without a goal yet and non-goals elsewhere (2 goals, 8 misses, two per band; shuffled after the $k=5$ prefix so sets are strictly nested).
+\end{itemize}
+Anthropic prompt caching cached the example prefix on 99--100\% of Opus $k=5/10$ calls ($k=1$ fell under the 512-token minimum). Gemini 4 lacked explicit caching (HTTP 404), so examples were sent in full (implicit caching hit 17--19\% of $k=5/10$ calls).
+
+\begin{table}[htbp]
+\centering
+\caption{Full few-shot learning results on the 298 common shots (42 goals) for Claude Opus 5.5 and Gemini 4 Carbon against original zero-shot ($k=0$) and same-environment reruns, with 95\% match-clustered bootstrap CIs.}
+\label{tab:fewshot}
+\scriptsize
+\renewcommand{\arraystretch}{0.88}
+\setlength{\tabcolsep}{2.2pt}
+\begin{tabular}{@{}llcccccc@{}}
+\toprule
+Model & Condition & AUC [CI] & Brier [CI] & LogL & Mean & $\Delta$ vs $k=0$ [CI] ($p$) & $\Delta$ vs rerun [CI] ($p$) \\
+\midrule
+Opus & $k=0$ (orig.) & .721 [.624,.808] & .111 [.079,.147] & .378 & .109 & --- & --- \\
+Opus & $k=0$ (rerun) & .717 [.630,.800] & .113 [.080,.150] & .382 & .110 & $+.002$ [$-.001,+.006$] (.259) & --- \\
+Opus & $k=1$, Set A & .721 [.630,.810] & .110 [.079,.145] & .376 & .117 & $-.001$ [$-.005,+.003$] (.722) & $-.003$ [$-.006,+.000$] (.073) \\
+Opus & $k=5$, Set A & .726 [.637,.812] & .110 [.080,.144] & .372 & .119 & $-.001$ [$-.005,+.002$] (.615) & $-.003$ [$-.007,+.001$] (.148) \\
+Opus & $k=10$, Set A & .722 [.634,.804] & .113 [.081,.149] & .377 & .116 & $+.002$ [$-.002,+.006$] (.344) & $-.000$ [$-.004,+.003$] (.892) \\
+Opus & $k=1$, Set B & .707 [.618,.794] & .114 [.082,.151] & .388 & .115 & $+.003$ [$+.000,+.006$] (.026) & $+.001$ [$-.001,+.004$] (.297) \\
+Opus & $k=5$, Set B & .715 [.633,.796] & .113 [.081,.149] & .381 & .118 & $+.002$ [$-.001,+.005$] (.119) & $+.000$ [$-.004,+.004$] (.945) \\
+Opus & $k=10$, Set B & .711 [.625,.792] & .113 [.081,.149] & .382 & .116 & $+.002$ [$-.001,+.006$] (.181) & $+.000$ [$-.004,+.004$] (.937) \\
+\midrule
+Carbon & $k=0$ (orig.) & .743 [.657,.819] & .105 [.074,.141] & .356 & .111 & --- & --- \\
+Carbon & $k=0$ (rerun) & .738 [.657,.817] & .106 [.075,.141] & .359 & .109 & $+.001$ [$-.001,+.003$] (.485) & --- \\
+Carbon & $k=1$, Set A & .745 [.662,.821] & .106 [.075,.141] & .358 & .109 & $+.001$ [$-.002,+.004$] (.429) & $+.000$ [$-.003,+.004$] (.861) \\
+Carbon & $k=5$, Set A & .745 [.663,.822] & .105 [.074,.139] & .355 & .113 & $-.000$ [$-.004,+.003$] (.898) & $-.001$ [$-.004,+.002$] (.508) \\
+Carbon & $k=10$, Set A & .740 [.655,.819] & .107 [.075,.142] & .360 & .113 & $+.002$ [$-.002,+.005$] (.336) & $+.001$ [$-.002,+.005$] (.628) \\
+Carbon & $k=1$, Set B & .742 [.656,.822] & .107 [.075,.142] & .361 & .105 & $+.002$ [$-.001,+.006$] (.211) & $+.001$ [$-.002,+.006$] (.483) \\
+Carbon & $k=5$, Set B & .749 [.668,.825] & .107 [.075,.143] & .358 & .109 & $+.002$ [$-.002,+.007$] (.425) & $+.001$ [$-.003,+.007$] (.725) \\
+Carbon & $k=10$, Set B & .743 [.662,.818] & .107 [.075,.142] & .359 & .108 & $+.002$ [$-.003,+.007$] (.569) & $+.001$ [$-.004,+.007$] (.836) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\clearpage
+\section{Supplemental Figures and Tables}
+\label{app:tables}
+
+This appendix provides detailed breakdowns referenced in the main text: hybrid perception and coordinates-as-text metrics (Table~\ref{tab:hybrid}), contamination probe summaries (Table~\ref{tab:contam}), frontier calibration curves (Figure~\ref{fig:frontier}), marginal AUC and Brier intervals across all 33 runs (Figure~\ref{fig:forest}), full-tournament baseline scores and coefficients (Table~\ref{tab:baselines}), distance-band predictions split by body part (Table~\ref{tab:bands}), and out-of-fold recalibration plus shot-level bootstrap sensitivity (Table~\ref{tab:recal}).
+
+\begin{table}[htbp]
+\centering
+\caption{Visual measurement accuracy, hybrid decomposition (Equation~\ref{eq:decomp}), coordinates-as-text ablation, and single-request measure-first test on the 298 common shots (Carbon standalone perception: first 150 shots). Second lines show 95\% match-clustered bootstrap CIs.}
+\label{tab:hybrid}
+\scriptsize
+\renewcommand{\arraystretch}{0.88}
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+Model & $n$ & Dist MAE & Angle & Opp.\ ex. & Hyb$-$Map ($p$) & Dir$-$Hyb ($p$) & Coords$-$Img ($p$) \\
+\midrule
+Claude Opus 5.5 & 298 & 0.12~yd & $0.4^\circ$ & 83\% & $+0.002$ (.071) & $-0.001$ (.792) & $+0.000$ (.975) \\
+ & & ($r=1.000$) & & (99\% $\pm 1$) & [$-.000, +.004$] & [$-.007, +.005$] & [$-.005, +.005$] \\
+Gemini 4 Carbon & 150/298$^\dagger$ & 0.13~yd & $0.3^\circ$ & 83\% & $+0.002$ (.152) & $-0.005$ (.124) & $+0.000$ (.980) \\
+ & & ($r=1.000$) & & (100\% $\pm 1$) & [$-.000, +.005$] & [$-.011, +.001$] & [$-.004, +.005$] \\
+GPT-6.2 Astra & 298 & 0.07~yd & $0.2^\circ$ & 91\% & $+0.001$ (.147) & $-0.003$ (.504) & --- \\
+ & & ($r=1.000$) & & (100\% $\pm 1$) & [$-.000, +.002$] & [$-.012, +.005$] & \\
+GPT-6.2 (meas.\ first) & 298 & 0.07~yd & $0.2^\circ$ & 90\% & $+0.000$ (.436) & $-0.000$ (.950)$^\ddagger$ & $+0.002$ (.125)$^\S$ \\
+ & & & & & [$-.001, +.002$] & [$-.009, +.008$] & [$-.000, +.005$] \\
+\bottomrule
+\end{tabular}
+\par\smallskip\parbox{\linewidth}{\raggedright\footnotesize $^\dagger$Carbon standalone perception ran on 150 shots; coordinates-as-text on all 298. $^\ddagger$Measure-first vs.\ map-only. $^\S$Measure-first vs.\ zero-shot.}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{Contamination probes on 84 evaluation shots (42 goals, 42 misses). Probe A queries the rendered diagram (permutation chance and exact rook-polynomial $p$-values); Probe B gives match metadata as text only. StatsBomb xG AUC on these 84 shots: 0.790 $[0.678, 0.879]$.}
+\label{tab:contam}
+\scriptsize
+\renewcommand{\arraystretch}{0.88}
+\setlength{\tabcolsep}{2.8pt}
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+& \multicolumn{4}{c}{\textbf{Probe A: Rendered diagram}} & \multicolumn{3}{c}{\textbf{Probe B: Match metadata (text)}} \\
+\cmidrule(lr){2-5}\cmidrule(lr){6-8}
+Model & Claim (ok) & Both ($p$) & Shoot ($p$) & Shooter ($p$) & Rem.\ (G/M) & Sens./Spec. & Rec.\ xG ($p$ vs SB) \\
+\midrule
+Claude Opus 5.5 & 0 (0) & 0\% (1.00) & 0\% (1.00) & 0\% (1.00) & 100\% / 10\% & 100\% / 100\% & 0.898 (.002) \\
+Gemini 4 Carbon & 3 (0) & 2\% (.024) & 5\% (.038) & 5\% (.002) & 100\% / 57\% & 100\% / 100\% & 0.779 (.757) \\
+GPT-6.2 Astra & 0 (0) & 1\% (.407) & 6\% (.201) & 1\% (.701) & 100\% / 26\% & 100\% / 100\% & 0.834 (.166) \\
+\bottomrule
+\end{tabular}
+\par\smallskip\parbox{\linewidth}{\raggedright\footnotesize Permutation chance (Carbon / GPT): both teams 0\% / 1\%, shooting team 2\% / 4\%, shooter 1\% / 1\%. Probe B $p(\text{goal})$ AUC $= 1.000$ for all three.}
+\end{table}
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=0.90\textwidth]{figures/figure_frontier.png}
+\caption{Leading frontier VLMs (one per API provider: Claude Opus 5.5, Gemini 4 Carbon, GPT-6.2 Astra) vs.\ StatsBomb xG on the 298 common shots. (a) Mean predicted xG by distance band with observed goal rates (gray bars); the elevated rate at 12--18~yd (0.23) reflects sampling variation. (b) Calibration curve by predicted-xG quintile (dotted line = perfect calibration).}
+\label{fig:frontier}
+\end{figure}
+
+\begin{figure}[tbp]
+\centering
+\includegraphics[width=0.76\textwidth]{figures/figure_forest.png}
+\caption{Marginal AUC (left) and Brier score (right) with 95\% match-clustered bootstrap intervals across all 33 runs and statistical references on the 298 common shots. Dashed line: StatsBomb xG; dotted line: four-feature logistic baseline.}
+\label{fig:forest}
+\end{figure}
+
+\begin{table}[tbp]
+\centering
+\caption{Statistical baselines on all 1,430 non-penalty shots (152 goals; 5-fold match-grouped CV) and fitted log-odds coefficients (odds ratios) for the four-feature logistic baseline on all 1,430 shots.}
+\label{tab:baselines}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}llccc@{}}
+\toprule
+Model (all 1,430 shots, 152 goals) & Inputs & AUC & Brier & Mean xG \\
+\midrule
+Map-only baseline & distance, angle, defenders in cone & 0.764 & 0.0848 & 0.106 \\
+Logistic baseline (4-feature) & above $+$ header flag & 0.781 & 0.0817 & 0.106 \\
+Logistic, all pre-shot features & 49 standardized pre-shot columns & 0.790 & 0.0805 & 0.104 \\
+StatsBomb xG & StatsBomb commercial model & 0.815 & 0.0762 & 0.096 \\
+\bottomrule
+\end{tabular}
+\par\smallskip\parbox{\linewidth}{\raggedright\footnotesize \textbf{Four-feature logistic fit on all 1,430 shots (log-odds / odds ratio):} Intercept $-0.358$ (0.699); distance $-0.093$/yd (0.912); angle $+1.265$/rad (3.542); header $-1.163$ (0.312); defenders in cone $-0.512$ (0.600).}
+\end{table}
+
+\begin{table}[tbp]
+\centering
+\caption{Mean predicted xG by distance band (overall, plus 6--12~yd split into headers vs.\ foot/other) with 95\% match-clustered bootstrap CIs on the 298 common shots.}
+\label{tab:bands}
+\scriptsize
+\renewcommand{\arraystretch}{0.88}
+\setlength{\tabcolsep}{2.2pt}
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+Model & $<6$~yd ($8$) & 6--12 all ($77$) & 6--12 head ($45$) & 6--12 foot ($32$) & 12--18 ($79$) & 18--25 ($69$) & $25+$ ($65$) \\
+\midrule
+Observed rate & 0.50 [.14,.86] & 0.18 [.09,.29] & 0.11 [.02,.22] & 0.28 [.14,.44] & 0.23 [.11,.35] & 0.06 [.01,.12] & 0.03 [.00,.08] \\
+StatsBomb xG & 0.48 [.30,.65] & 0.17 [.13,.21] & 0.10 [.08,.12] & 0.27 [.18,.37] & 0.10 [.09,.12] & 0.05 [.04,.06] & 0.02 [.02,.03] \\
+Map-only base. & 0.53 [.40,.65] & 0.20 [.18,.23] & 0.20 [.18,.22] & 0.21 [.18,.25] & 0.10 [.09,.11] & 0.05 [.04,.06] & 0.03 [.02,.03] \\
+Logistic (4-f) & 0.55 [.38,.70] & 0.18 [.16,.21] & 0.11 [.09,.12] & 0.29 [.24,.34] & 0.11 [.10,.12] & 0.05 [.05,.06] & 0.02 [.02,.03] \\
+\midrule
+Gemma 4 (26B) & 0.57 [.39,.73] & 0.45 [.39,.50] & 0.40 [.34,.45] & 0.52 [.43,.60] & 0.37 [.33,.40] & 0.37 [.34,.39] & 0.30 [.28,.33] \\
+Sonnet 5.5 & 0.18 [.09,.27] & 0.15 [.13,.17] & 0.16 [.14,.19] & 0.12 [.10,.16] & 0.10 [.09,.11] & 0.05 [.04,.06] & 0.03 [.03,.03] \\
+Opus 5.5 & 0.35 [.29,.39] & 0.22 [.19,.25] & 0.23 [.20,.25] & 0.22 [.17,.26] & 0.10 [.09,.11] & 0.04 [.04,.04] & 0.03 [.03,.03] \\
+Gemini 3.8 Fl. & 0.58 [.50,.65] & 0.32 [.28,.36] & 0.31 [.27,.35] & 0.34 [.27,.40] & 0.17 [.15,.19] & 0.07 [.05,.08] & 0.03 [.03,.04] \\
+Gemini 4 Carb. & 0.49 [.36,.60] & 0.20 [.17,.23] & 0.19 [.16,.22] & 0.21 [.16,.28] & 0.11 [.10,.12] & 0.05 [.04,.06] & 0.03 [.03,.03] \\
+Gemini 4 Neon & 0.38 [.26,.49] & 0.19 [.17,.22] & 0.19 [.16,.21] & 0.20 [.15,.26] & 0.10 [.08,.11] & 0.04 [.03,.04] & 0.03 [.02,.03] \\
+Gemini 4 Hydr. & 0.38 [.28,.47] & 0.22 [.20,.25] & 0.22 [.19,.25] & 0.22 [.17,.27] & 0.11 [.10,.13] & 0.04 [.04,.05] & 0.02 [.02,.03] \\
+GPT-6.2 Astra & 0.55 [.43,.65] & 0.30 [.27,.33] & 0.30 [.27,.33] & 0.30 [.24,.37] & 0.14 [.13,.16] & 0.05 [.05,.06] & 0.03 [.03,.03] \\
+\midrule
+Opus $+$ body & 0.30 [.24,.36] & 0.19 [.16,.22] & 0.15 [.13,.18] & 0.24 [.19,.29] & 0.09 [.08,.10] & 0.04 [.04,.04] & 0.03 [.03,.03] \\
+Carb.\ $+$ body & 0.44 [.30,.58] & 0.16 [.13,.20] & 0.12 [.10,.14] & 0.23 [.17,.30] & 0.10 [.09,.11] & 0.05 [.04,.05] & 0.03 [.03,.03] \\
+Carb.\ $+$ all & 0.50 [.30,.70] & 0.17 [.13,.21] & 0.11 [.09,.14] & 0.24 [.17,.33] & 0.10 [.09,.11] & 0.04 [.04,.05] & 0.02 [.02,.03] \\
+GPT $+$ all & 0.59 [.42,.76] & 0.21 [.17,.25] & 0.15 [.13,.18] & 0.29 [.21,.37] & 0.11 [.10,.13] & 0.05 [.04,.05] & 0.03 [.03,.03] \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[tbp]
+\centering
+\caption{Post-hoc out-of-fold recalibration (5-fold match-grouped CV, 298 shots) and bootstrap sensitivity (shot-level vs.\ match-clustered 95\% CIs for zero-shot $\Delta\mathrm{Brier}$ vs.\ StatsBomb).}
+\label{tab:recal}
+\scriptsize
+\renewcommand{\arraystretch}{0.88}
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+Model & Raw & Platt ($\Delta$, $p$) & Isotonic ($\Delta$, $p$) & Platt int./slp. & $\Delta$SB shot CI & $\Delta$SB match CI \\
+\midrule
+Gemma 4 (26B) & 0.190 & 0.121 ($-.069$, $<.001$) & 0.121 ($-.070$, $<.001$) & $-1.62$ / 0.42 & [$+.065, +.118$] & [$+.062, +.118$] \\
+Claude Sonnet 5.5 & 0.121 & 0.119 ($-.002$, .408) & 0.119 ($-.002$, .721) & $-0.10$ / 0.68 & [$+.009, +.036$] & [$+.010, +.034$] \\
+Claude Opus 5.5 & 0.111 & 0.113 ($+.002$, .311) & 0.104 ($-.007$, .065) & $-0.09$ / 0.78 & [$+.003, +.021$] & [$+.001, +.022$] \\
+Gemini 3.8 Flash & 0.116 & 0.113 ($-.003$, .480) & 0.113 ($-.002$, .580) & $-0.66$ / 0.67 & [$+.006, +.027$] & [$+.003, +.028$] \\
+Gemini 4 Carbon & 0.105 & 0.106 ($+.001$, .448) & 0.106 ($+.000$, .873) & $+0.16$ / 0.91 & [$-.000, +.012$] & [$-.002, +.012$] \\
+Gemini 4 Neon & 0.108 & 0.109 ($+.001$, .726) & 0.112 ($+.004$, .162) & $+0.07$ / 0.81 & [$+.002, +.018$] & [$-.000, +.019$] \\
+Gemini 4 Hydrogen & 0.111 & 0.112 ($+.001$, .562) & 0.112 ($+.001$, .767) & $-0.16$ / 0.75 & [$+.004, +.021$] & [$+.002, +.021$] \\
+GPT-6.2 Astra & 0.108 & 0.109 ($+.001$, .684) & 0.106 ($-.002$, .638) & $-0.39$ / 0.78 & [$+.001, +.016$] & [$-.002, +.018$] \\
+\midrule
+StatsBomb xG & 0.100 & 0.101 ($+.001$, .545) & 0.105 ($+.006$, .135) & $+0.37$ / 0.94 & --- & --- \\
+Logistic baseline & 0.106 & 0.109 ($+.004$, .103) & 0.109 ($+.003$, .388) & $+0.24$ / 0.94 & --- & --- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\clearpage
+\section{API Cost, Token Usage, and Latency Summary}
+\label{app:cost}
+
+Across all logged runs since November 27, 2026 (39 entries including 3 smoke tests; 9,093 calls, 0 failed), total spend was \$85.38: Anthropic \$26.64 (3,505 calls), Gemini \$45.83 (4,219 calls), and OpenAI \$12.91 (1,369 calls). Gemma 4 (26B) ran locally at zero API cost. Prices per 1M tokens (input / output): Opus 5.5 \$4 / \$20 (cache write \$5, read \$0.20; official Anthropic page, Nov 27, 2026); Gemini 4 Carbon \$2 / \$10 through Nov 30 (\$4 / \$20 from Dec 1), Neon \$3 / \$15, Hydrogen \$1.50 / \$7.50, and GPT-6.2 Astra \$8 / \$40 (cached input 5\%; third-party sources [CHECK: verify official provider rates]). Output tokens include thinking/reasoning tokens.
+
+\begin{table}[htbp]
+\centering
+\caption{Per-run token usage, cost (USD), and latency (median / 90th percentile s/call) from \texttt{results/cost\_summary.md}.}
+\label{tab:cost}
+\scriptsize
+\renewcommand{\arraystretch}{0.86}
+\setlength{\tabcolsep}{2.2pt}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+Run & Shots & Calls & Input tok. & Cached rd. & Output (think.) & Cost (\$) & Lat.\ (s) \\
+\midrule
+\texttt{gemini\_4\_carbon} & 300 & 300 & 385,800 & 0 & 45,924 (32,013) & 1.23 & 7 / 42 \\
+\texttt{gemini\_4\_hydrogen} & 300 & 300 & 385,800 & 0 & 185,776 (171,738) & 1.97 & 5 / 6 \\
+\texttt{gemini\_4\_neon} & 300 & 300 & 386,700 & 0 & 191,519 (177,869) & 4.03 & 9 / 12 \\
+\texttt{gpt\_6.2\_astra} & 300 & 300 & 120,300 & 0 & 20,487 (7,384) & 1.78 & 4 / 6 \\
+\texttt{opus\_5\_5\_rerun} & 300 & 300 & 152,100 & 0 & 68,851 (47,820) & 1.99 & 3 / 4 \\
+\texttt{carbon\_rerun} & 300 & 300 & 385,800 & 0 & 45,261 (31,259) & 1.22 & 7 / 47 \\
+\midrule
+\texttt{opus\_5\_5\_k1} (A) & 300 & 306 & 269,892 & 0 & 60,789 (39,730) & 2.30 & 3 / 4 \\
+\texttt{opus\_5\_5\_k5} (A) & 300 & 300 & 163,200 & 499,448 & 70,807 (50,703) & 2.19 & 3 / 4 \\
+\texttt{opus\_5\_5\_k10} (A) & 300 & 300 & 163,200 & 1,003,027 & 71,480 (51,241) & 2.29 & 3 / 4 \\
+\texttt{opus\_5\_5\_k1\_setB} & 300 & 300 & 264,600 & 0 & 63,639 (43,378) & 2.33 & 3 / 4 \\
+\texttt{opus\_5\_5\_k5\_setB} & 300 & 300 & 163,200 & 501,124 & 67,487 (47,421) & 2.11 & 3 / 4 \\
+\texttt{opus\_5\_5\_k10\_setB} & 300 & 300 & 163,200 & 1,001,351 & 67,996 (47,684) & 2.23 & 3 / 4 \\
+\texttt{carbon\_k1} (A) & 300 & 300 & 717,900 & 0 & 43,367 (30,110) & 1.87 & 7 / 41 \\
+\texttt{carbon\_k5} (A) & 300 & 300 & 1,762,038 & 250,362 & 52,896 (39,294) & 4.08 & 9 / 47 \\
+\texttt{carbon\_k10} (A) & 300 & 300 & 3,214,989 & 415,611 & 68,006 (54,493) & 7.15 & 13 / 51 \\
+\texttt{carbon\_k1\_setB} & 300 & 300 & 717,900 & 0 & 45,843 (32,406) & 1.89 & 8 / 57 \\
+\texttt{carbon\_k5\_setB} & 300 & 300 & 1,719,952 & 292,448 & 45,477 (31,958) & 3.92 & 9 / 48 \\
+\texttt{carbon\_k10\_setB} & 300 & 300 & 3,053,406 & 577,194 & 50,382 (36,824) & 6.67 & 12 / 65 \\
+\midrule
+\texttt{opus\_5\_5\_context} & 300 & 300 & 155,502 & 0 & 69,086 (47,955) & 2.00 & 3 / 4 \\
+\texttt{carbon\_context} & 300 & 300 & 388,134 & 0 & 42,395 (28,784) & 1.20 & 7 / 37 \\
+\texttt{opus\_5\_5\_allfeat} & 300 & 300 & 222,301 & 0 & 28,852 (4,854) & 1.47 & 1 / 2 \\
+\texttt{carbon\_allfeat} & 300 & 300 & 434,972 & 0 & 40,209 (25,207) & 1.27 & 7 / 45 \\
+\texttt{gpt\_6.2\_allfeat} & 300 & 300 & 168,418 & 0 & 14,464 (247) & 1.93 & 3 / 4 \\
+\texttt{opus\_5\_5\_coords} & 300 & 300 & 110,020 & 0 & 79,909 (58,266) & 2.04 & 3 / 4 \\
+\texttt{carbon\_coords} & 300 & 300 & 132,641 & 0 & 144,653 (129,953) & 1.71 & 12 / 51 \\
+\midrule
+\texttt{opus\_5\_5\_percep.} & 300 & 300 & 205,500 & 0 & 181,067 (170,389) & 4.44 & 6 / 8 \\
+\texttt{carbon\_percep.} & 150 & 150 & 212,250 & 0 & 562,612 (557,651) & 6.05 & 36 / 162 \\
+\texttt{gpt\_6.2\_percep.} & 300 & 300 & 155,700 & 0 & 67,355 (58,673) & 3.94 & 7 / 14 \\
+\texttt{opus\_percep.\_07} & 30 & 30 & 15,570 & 0 & 17,796 (16,753) & 0.42 & 6 / 8 \\
+\texttt{gpt\_6.2\_measure} & 300 & 300 & 165,300 & 0 & 73,325 (54,756) & 4.26 & 7 / 14 \\
+\midrule
+\texttt{probe\_id\_opus} & 84 & 84 & 53,928 & 0 & 6,483 (603) & 0.35 & 1 / 2 \\
+\texttt{probe\_rec\_opus} & 84 & 84 & 28,552 & 0 & 18,771 (10,504) & 0.49 & 3 / 4 \\
+\texttt{probe\_id\_carbon} & 84 & 84 & 117,180 & 0 & 99,879 (94,542) & 1.23 & 19 / 47 \\
+\texttt{probe\_rec\_carbon} & 84 & 84 & 29,045 & 0 & 24,788 (18,593) & 0.31 & 7 / 10 \\
+\texttt{probe\_id\_gpt} & 84 & 84 & 42,588 & 0 & 6,699 (2,251) & 0.61 & 4 / 6 \\
+\texttt{probe\_rec\_gpt} & 84 & 84 & 20,230 & 0 & 5,908 (985) & 0.40 & 3 / 4 \\
+\bottomrule
+\end{tabular}
+\par\smallskip\parbox{\linewidth}{\raggedright\footnotesize Plus 3 smoke tests (\$0.02 total) and Anthropic cache writes (1,673--3,352 tokens on Opus $k=5/10$ runs). Total: 9,093 calls, \$85.38.}
+\end{table}
+
+\end{document}
