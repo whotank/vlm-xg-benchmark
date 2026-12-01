@@ -75,3 +75,4 @@ pdflatex ssac27_paper.tex
 19. `anthropic2026` — `[CHECK: verify official model cards, release dates, and URL]`
 20. `google2026` — `[CHECK: verify official model cards, release dates, and pricing URL]`
 21. `openai2026` — `[CHECK: verify official model card, release date, and pricing URL]`
+
