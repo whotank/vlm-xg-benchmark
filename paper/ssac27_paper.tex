@@ -93,7 +93,7 @@ We evaluate ROC AUC (Mann--Whitney formula), mean xG across five distance bands 
 \begin{equation}
 \label{eq:scores}
 \mathrm{Brier} = \frac{1}{N}\sum_{i=1}^{N}(\hat{p}_i - y_i)^2, \qquad
-\mathrm{LogLoss} = -\frac{1}{N}\sum_{i=1}^{N}\Bigl[y_i \ln \tilde{p}_i + (1 - y_i)\ln(1 - \tilde{p}_i)\Bigr].
+\mathrm{LogLoss} = -\frac{1}{N}\sum_{i=1}^{N}\left[y_i \ln \tilde{p}_i + (1 - y_i)\ln(1 - \tilde{p}_i)\right].
 \end{equation}
 To account for within-match correlation, every metric and paired difference ($\Delta\mathrm{Brier} = \mathrm{Brier}_{\text{model}} - \mathrm{Brier}_{\text{ref}}$; negative favors the model) uses a match-clustered bootstrap (2,000 resamples of the 63 matches with replacement, seed 0), giving 95\% percentile CIs and two-sided bootstrap $p$-values on shared resamples (shot-level sensitivity in Appendix~\ref{app:tables}).
 
@@ -159,7 +159,7 @@ Against the fair \textbf{map-only baseline} (Brier 0.110, AUC 0.721), frontier V
 Averaging the five frontier zero-shot models with Brier $\le 0.111$ (Carbon, Neon, GPT-6.2 Astra, Opus 5.5, Hydrogen) yields a consensus $+0.0078$ $[-0.0008, +0.0156]$ Brier behind StatsBomb. For any subgroup $g$, we report mean gap ($\bar{p}_i - p_i^{\mathrm{SB}}$) and additive contribution to excess Brier,
 \begin{equation}
 \label{eq:contrib}
-C_g = \frac{1}{N}\sum_{i \in g}\Bigl[(\bar{p}_i - y_i)^2 - (p_i^{\mathrm{SB}} - y_i)^2\Bigr], \qquad \sum_g C_g = \mathrm{Brier}(\bar{p}) - \mathrm{Brier}(p^{\mathrm{SB}}),
+C_g = \frac{1}{N}\sum_{i \in g}\left[(\bar{p}_i - y_i)^2 - (p_i^{\mathrm{SB}} - y_i)^2\right], \qquad \sum_g C_g = \mathrm{Brier}(\bar{p}) - \mathrm{Brier}(p^{\mathrm{SB}}),
 \end{equation}
 because percentage shares have very wide intervals (6--12~yd $+54\%$ $[-27\%, +115\%]$; headers $+36\%$ $[-162\%, +152\%]$). Errors are shared: pairwise shot-level gap correlations have median $0.82$ (range $0.73\text{--}0.93$), capturing 85\% of single-model gap variance; all five sit above StatsBomb on 140 shots and below on 50.
 
@@ -180,8 +180,8 @@ Using the hybrid model (map-only logistic regression applied out-of-fold to VLM-
 \begin{equation}
 \label{eq:decomp}
 \mathrm{Brier}_{\text{direct}} - \mathrm{Brier}_{\text{map}}
-= \underbrace{\bigl(\mathrm{Brier}_{\text{hybrid}} - \mathrm{Brier}_{\text{map}}\bigr)}_{\text{misreading the image}}
-+ \underbrace{\bigl(\mathrm{Brier}_{\text{direct}} - \mathrm{Brier}_{\text{hybrid}}\bigr)}_{\text{judgment given readings}}.
+= \underbrace{\left(\mathrm{Brier}_{\text{hybrid}} - \mathrm{Brier}_{\text{map}}\right)}_{\text{misreading the image}}
++ \underbrace{\left(\mathrm{Brier}_{\text{direct}} - \mathrm{Brier}_{\text{hybrid}}\right)}_{\text{judgment given readings}}.
 \end{equation}
 
 Asked solely to measure, Opus 5.5 ($n=298$), GPT-6.2 Astra ($n=298$), and Carbon ($n=150$) read distance to 0.12, 0.07, and 0.13~yd MAE ($r=1.000$), angle to $0.4^\circ$, $0.2^\circ$, and $0.3^\circ$, and cone opponents exactly on 83\%, 91\%, and 83\% of shots (97--100\% within $\pm 1$). On the $0.7\times$ rescale check (30 shots; 4.1 vs.\ 5.9~px/yd, re-encoded PNG), Opus's distance MAE grew from 0.11~yd (0.65~px) to 0.17~yd (0.70~px), a $1.53\times$ jump tracking $1/0.7 = 1.43\times$ and proving genuine sub-pixel localization. Scored by the map-only model, VLM readings match true geometry ($\Delta\mathrm{Brier} = +0.002$ $[-0.000, +0.004]$, $p=0.071$ Opus; $+0.001$ $[-0.000, +0.002]$, $p=0.147$ GPT; $+0.002$ $[-0.000, +0.005]$, $p=0.152$ Carbon; identical on the common 150 shots). Single-feature swaps show distance and angle incur $0.000$ Brier loss, while slight hybrid AUC drops (0.695--0.708 vs.\ 0.721) come solely from $\pm 1$ opponent miscounts; direct xG differs from each hybrid by $-0.001$ to $-0.005$ (all n.s.).
@@ -405,11 +405,11 @@ Gemini 4 Carbon & 150/298$^\dagger$ & 0.13~yd & $0.3^\circ$ & 83\% & $+0.002$ (.
  & & ($r=1.000$) & & (100\% $\pm 1$) & [$-.000, +.005$] & [$-.011, +.001$] & [$-.004, +.005$] \\
 GPT-6.2 Astra & 298 & 0.07~yd & $0.2^\circ$ & 91\% & $+0.001$ (.147) & $-0.003$ (.504) & --- \\
  & & ($r=1.000$) & & (100\% $\pm 1$) & [$-.000, +.002$] & [$-.012, +.005$] & \\
-GPT-6.2 (meas.\ first) & 298 & 0.07~yd & $0.2^\circ$ & 90\% & $+0.000$ (.436) & $-0.000$ (.950)$^\ddagger$ & $+0.002$ (.125)$^\S$ \\
+GPT-6.2 (meas.\ first) & 298 & 0.07~yd & $0.2^\circ$ & 90\% & $+0.000$ (.436) & $-0.000$ (.950)$^\ddagger$ & $+0.002$ (.125)$^*$ \\
  & & & & & [$-.001, +.002$] & [$-.009, +.008$] & [$-.000, +.005$] \\
 \bottomrule
 \end{tabular}
-\par\smallskip\parbox{\linewidth}{\raggedright\footnotesize $^\dagger$Carbon standalone perception ran on 150 shots; coordinates-as-text on all 298. $^\ddagger$Measure-first vs.\ map-only. $^\S$Measure-first vs.\ zero-shot.}
+\par\smallskip\parbox{\linewidth}{\raggedright\footnotesize $^\dagger$Carbon standalone perception ran on 150 shots; coordinates-as-text on all 298. $^\ddagger$Measure-first vs.\ map-only. $^*$Measure-first vs.\ zero-shot.}
 \end{table}
 
 \begin{table}[htbp]
