@@ -1,0 +1,661 @@
+% SSAC27 research paper (Soccer track). Draft for Overleaf: compile with pdfLaTeX.
+% SSAC asks for its Word template for the final submission; paper/ssac27_paper.docx is the same text converted
+% with pandoc (see paper/README.md). Fonts: Caladea is metric-compatible with Cambria, the template's font.
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{caladea}
+\usepackage[letterpaper,left=1in,right=1in,top=1.1in,bottom=1.2in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{float}
+\usepackage[font=small,labelformat=empty]{caption}
+\usepackage{titlesec}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+
+% Template spacing: single spaced, 11 pt after each paragraph, no indent.
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{11pt}
+\setlist{itemsep=2pt,topsep=0pt,parsep=0pt}
+
+% Template headings: section bold 16 pt, subsection and sub-subsection bold 12 pt.
+\titleformat{\section}{\fontsize{16}{19}\selectfont\bfseries}{\thesection}{0.6em}{}
+\titleformat{\subsection}{\fontsize{12}{15}\selectfont\bfseries}{\thesubsection}{0.6em}{}
+\titleformat{\subsubsection}{\fontsize{12}{15}\selectfont\bfseries}{\thesubsubsection}{0.6em}{}
+\titlespacing*{\section}{0pt}{14pt}{4pt}
+\titlespacing*{\subsection}{0pt}{10pt}{2pt}
+\titlespacing*{\subsubsection}{0pt}{8pt}{2pt}
+
+\newcommand{\m}{$-$}   % minus sign in text and tables
+
+\begin{document}
+
+% ------------------------------------------------------------------ title block (template: no author lines)
+\begin{center}
+{\fontsize{18}{22}\selectfont\bfseries Can Vision-Language Models Estimate Expected Goals?\\ A Benchmark Against Statistical xG\par}
+\vspace{8pt}
+{\fontsize{14}{17}\selectfont Soccer\par}
+\vspace{2pt}
+{Paper ID: [TBD]\par}
+\end{center}
+
+\section*{Abstract}
+
+Expected goals (xG) is football's standard measure of chance quality, but it is computed by statistical models
+trained on hand-tagged event data. We ask whether general-purpose vision-language models (VLMs) can estimate xG from a
+picture of the shot alone. Using StatsBomb open data from the 2022 FIFA World Cup, we render each shot's freeze frame
+as a half-pitch image and compare eight VLMs, given one zero-shot prompt, with StatsBomb's xG and three transparent
+logistic models on the same 298 shots (42 goals). The best models (Gemini 4 Carbon, GPT-6.2 Astra, Gemini 4 Neon)
+reach Brier scores of 0.105--0.108 against StatsBomb's 0.100 and are not significantly worse, and they match or beat a
+logistic model that sees the same geometry. The remaining gap is information the picture does not contain: without
+the body part, models rate close-range headers at twice StatsBomb's value. Asked only to measure, the models read
+distances to within about 0.1 yards, so perception is not the bottleneck. Given every pre-shot attribute as text,
+the best of them reach StatsBomb's level but are no better than a logistic model with the same inputs. Examples labelled with
+outcomes do not help. Told only the match, the minute and the shooter, the models know the outcome of every shot we
+probed, so benchmarks built on real footage must test for memorisation.
+
+% ------------------------------------------------------------------
+\section{Introduction}
+
+Expected goals (xG) assigns every shot the probability that an average finisher scores from that situation. It has
+become the standard way to judge chance quality, team performance and finishing [1--3, 8, 12], and it underpins
+possession-value models [10, 11]. Modern xG models are
+statistical: they are trained on large databases of shots whose location, body part, assist type and defensive
+context have been tagged by analysts, and the most accurate add player positions from freeze frames or tracking data
+[4--6]. Which data a model was trained on shapes what it can learn [7].
+
+General-purpose vision-language models (VLMs) offer a different route. They can look at a picture of a game
+situation and reason about it in words, without football-specific training. If a VLM could estimate xG from a
+picture, it could explain a chance in plain language, work where no event feed exists, and become a building block
+for video-based analytics [13, 14]. Whether it actually knows how likely a shot is to go in is an open question.
+
+We test this directly. We render StatsBomb freeze frames [15] of the 2022 FIFA World Cup as half-pitch drawings,
+ask eight VLMs for an xG with one standardised prompt, and score them against StatsBomb's commercial xG and three
+logistic models that see increasing amounts of information. Our contributions are:
+
+\begin{itemize}
+  \item \textbf{A benchmark.} Eight VLMs from four model families, one open-weight, on the same 298 shots, with
+  match-clustered bootstrap intervals for every metric and paired tests against each reference.
+  \item \textbf{A decomposition of the gap.} By pairing each VLM with a logistic model that sees exactly what the
+  image shows, by giving the models the same positions as text, by asking them only to measure, and by adding the
+  missing event attributes as text, we separate three sources of error: missing information, perception (reading
+  the picture) and judgment (turning what is seen into a probability).
+  \item \textbf{Robustness and contamination checks.} Few-shot examples, repeated runs, recalibration, and two
+  probes of whether the models remember these shots from their training data.
+\end{itemize}
+
+% ------------------------------------------------------------------
+\section{Data and Methods}
+
+\subsection{Data}
+
+We use the StatsBomb Open Data for the 2022 FIFA World Cup [15]: all 64 matches and 32 teams, with every on-ball
+event. Excluding penalties (23 in-game penalties and 41 shootout kicks), the tournament has 1,430 shots and 152
+goals, a conversion rate of 10.6\%. Every one of these shots has a freeze frame: a snapshot of the player positions at
+the moment of the shot, with the shooter plus the teammates, opponents and goalkeeper that StatsBomb recorded (on
+average 14 of the 22 players; range 3 to 20). Goals concentrate close to goal: 54\% of non-penalty goals came from
+within 12 yards. The target is $y = 1$ if the shot's outcome is a goal and $0$ otherwise. Distance and angle to goal
+are not recorded in the events; we compute them from the shot location on StatsBomb's $120 \times 80$-yard pitch.
+
+\subsection{Images and prompt}
+
+Each freeze frame is drawn as a half pitch with \texttt{mplsoccer} [16] ($539 \times 421$ pixels, about 5.9 pixels
+per yard): a gold star for the shooter, blue circles for teammates, red circles for opponents and an orange square
+for the goalkeeper. Nothing else is shown: no body part, no play pattern, no names. Every model receives the same
+zero-shot prompt (Appendix A), which describes the drawing, asks for the probability that the shot results in a goal
+``assuming an average professional finisher'', and requests JSON with the xG and a one-sentence reason. Only the
+number after \texttt{"xg":} is parsed; every answer in every run parsed.
+
+\subsection{Models}
+
+We test eight VLMs: Gemma 4 (26B, open weights, run locally with temperature 0 [17]), Claude Sonnet 5.5 and Claude
+Opus 5.5 (Anthropic), Gemini 3.8 Flash and Gemini 4 Carbon, Neon and Hydrogen (Google), and GPT-6.2 Astra (OpenAI)
+[18]. The Gemini 4 models use thinking level ``medium'' and GPT-6.2 Astra reasoning effort ``medium''. Claude Opus 5.5
+always reasons at its default effort (medium), with at most 600 output tokens; no answer reached that limit. The
+other API models use the providers' default settings and sampling, so their answers are not deterministic; we
+measure the resulting noise with repeated runs.
+
+\subsection{Reference models}
+
+\textbf{StatsBomb xG} is the vendor's commercial model. Beyond the freeze frame it uses event attributes the picture
+does not show (body part, technique, shot type, assist type, among others), and it was trained on StatsBomb's own,
+far larger shot database; we do not know whether these matches were part of it.
+
+\textbf{Logistic baseline.} A four-feature logistic regression in the spirit of the classic distance-and-angle models
+[2], fitted with scikit-learn defaults (L2, $C = 1$):
+\begin{equation}
+\operatorname{logit} P(\text{goal}) = \beta_0 + \beta_1\, d + \beta_2\, \theta + \beta_3\, h + \beta_4\, c ,
+\end{equation}
+where $d$ is the distance to the centre of the goal (yards), $\theta$ the angle between the posts (radians), $h$ a
+header indicator and $c$ the number of opponents, goalkeeper included, inside the triangle formed by the ball and the
+posts. Fitted on all 1,430 shots, $\hat\beta = (-0.358, -0.093, +1.265, -1.163, -0.512)$: each extra yard multiplies the
+odds of a goal by 0.91, a header by 0.31 and each opponent in the triangle by 0.60. The coefficients are stable across
+folds (Appendix C).
+
+\textbf{Map-only baseline.} The same model without the header indicator. It uses only information drawn in the image,
+with exact values where a VLM has to read pixels, so it is the fair statistical counterpart of an image-only VLM.
+
+\textbf{Logistic, all pre-shot features.} A regularised logistic model on 49 standardised pre-shot columns: geometry
+including the keeper's position, body part, technique, shot type, play pattern, situation flags (first time,
+one-on-one, open goal, under pressure, aerial duel won, after a dribble) and assist type. It approximates what
+StatsBomb's model knows before the strike. Nothing recorded after the strike is used.
+
+All three logistic models are trained out of fold on the 1,430 shots with five folds grouped by match, so no shot is
+scored by a model that saw its match.
+
+\subsection{Evaluation}
+
+The evaluation sample is 300 shots drawn at random (seed 7); all models answered the same 298 of them (42 goals, 63
+matches). The sample is goal-rich by chance: its observed goal rate is 0.141 [0.095, 0.193], against 0.106 over all
+shots. We report AUC (ranking), the Brier score [22] and log loss (accuracy of the probabilities), and the mean
+predicted xG against the observed rate (overall level); see [9] on judging sports metrics beyond accuracy. With predictions $p_i$ clipped to $[0.001, 0.999]$ for the log loss,
+\begin{equation}
+\text{Brier} = \frac{1}{N}\sum_{i=1}^{N} (p_i - y_i)^2, \qquad
+\text{LogLoss} = -\frac{1}{N}\sum_{i=1}^{N} \big[\, y_i \log p_i + (1-y_i) \log (1-p_i) \,\big].
+\end{equation}
+Shots from the same match are correlated, so every interval comes from a match-clustered bootstrap: we resample the
+63 matches with replacement, keep all shots of each drawn match, and take 2.5th and 97.5th percentiles over 2,000
+resamples [21]. Comparisons are paired: for a model $m$ and a reference $r$,
+\begin{equation}
+\Delta_{m,r} = \text{Brier}(m) - \text{Brier}(r),
+\end{equation}
+computed on the same resamples for every model; negative values favour the model, and $p$ is the two-sided bootstrap
+p-value. Paired intervals are much narrower than the marginal ones, because most of the sampling variation (which
+shots happened to be drawn) is shared by all models.
+
+\subsection{Additional conditions}
+
+Table 1 lists the variations we use to explain the benchmark results. Each changes one thing relative to the
+zero-shot image prompt; exact wording is in Appendix A.
+
+\begin{table}[H]
+\centering
+\caption{Table 1. Conditions. Each run covers the same 300 shots unless noted.}
+\small
+\begin{tabular}{>{\raggedright\arraybackslash}p{3.3cm} >{\raggedright\arraybackslash}p{8.4cm} >{\raggedright\arraybackslash}p{3.2cm}}
+\toprule
+Condition & What the model sees & Models \\
+\midrule
+Zero-shot (main) & The drawing and the prompt & All eight \\
+Body part & Plus one line: ``Body part used: Head.'' & Opus, Carbon \\
+All pre-shot features & Plus a text block with every pre-shot attribute and the exact geometry & Opus, Carbon, GPT \\
+Coordinates as text & No image; the same positions as $(x, y)$ coordinates, nothing derived & Opus, Carbon \\
+Few-shot, $k = 1, 5, 10$ & $k$ example drawings from outside the test sample, each labelled ``Outcome: GOAL'' or ``Outcome: NO GOAL''; two example sets & Opus, Carbon \\
+Measuring only & The drawing; asked for distance, angle and opponents in the triangle, no xG & Opus, GPT, Carbon (150 shots) \\
+Measure, then estimate & Measuring instructions before the xG request, in one prompt & GPT \\
+Rerun & The zero-shot request again & Opus, Carbon \\
+Memory probes & Identify the match from the drawing; or, as text only, the match, minute and shooter & Opus, Carbon, GPT (84 shots) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ------------------------------------------------------------------
+\section{Results}
+
+\subsection{The benchmark}
+
+Table 2 shows the zero-shot results. The spread between models is large. Gemma 4 ranks shots poorly (AUC 0.597) and
+predicts a mean xG of 0.379, nearly three times the observed rate. The newest frontier models form a top tier:
+Gemini 4 Carbon (Brier 0.105), GPT-6.2 Astra (0.108) and Gemini 4 Neon (0.108) are not significantly worse than
+StatsBomb's 0.100, while Claude Opus 5.5, Gemini 4 Hydrogen, Gemini 3.8 Flash and Claude Sonnet 5.5 are. Carbon is
+significantly better than Opus ($\Delta = -0.006$ [$-0.012$, $-0.001$]) but not than Neon or GPT-6.2 Astra, so we
+treat the three as one tier. Log loss orders the models the same way, from 0.356 (Carbon) to 0.572 (Gemma),
+against 0.340 for StatsBomb.
+
+\begin{table}[H]
+\centering
+\caption{Table 2. Zero-shot results on the 298 common shots (42 goals; observed goal rate 0.141). Brackets: 95\%
+match-clustered bootstrap intervals. $\Delta$Brier is paired; negative favours the model.}
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{l c c c c c}
+\toprule
+Model & AUC & Brier & Mean xG & $\Delta$Brier vs StatsBomb & $\Delta$Brier vs map-only \\
+\midrule
+Gemma 4 (26B) & 0.597 [0.493, 0.696] & 0.190 [0.169, 0.213] & 0.379 & +0.091 [+0.062, +0.118] & +0.080 [+0.052, +0.106] \\
+Claude Sonnet 5.5 & 0.683 [0.601, 0.760] & 0.121 [0.085, 0.163] & 0.085 & +0.022 [+0.010, +0.034] & +0.011 [+0.002, +0.021] \\
+Gemini 3.8 Flash & 0.721 [0.639, 0.801] & 0.116 [0.088, 0.147] & 0.167 & +0.016 [+0.003, +0.028] & +0.005 [\m0.006, +0.016] \\
+Claude Opus 5.5 & 0.721 [0.624, 0.808] & 0.111 [0.079, 0.147] & 0.109 & +0.012 [+0.001, +0.022] & +0.001 [\m0.006, +0.008] \\
+Gemini 4 Hydrogen & 0.721 [0.631, 0.804] & 0.111 [0.079, 0.146] & 0.113 & +0.012 [+0.002, +0.021] & +0.001 [\m0.005, +0.006] \\
+Gemini 4 Neon & 0.719 [0.627, 0.807] & 0.108 [0.075, 0.147] & 0.101 & +0.009 [\m0.000, +0.019] & \m0.002 [\m0.008, +0.005] \\
+GPT-6.2 Astra & 0.733 [0.642, 0.816] & 0.108 [0.080, 0.139] & 0.148 & +0.009 [\m0.002, +0.018] & \m0.002 [\m0.011, +0.006] \\
+Gemini 4 Carbon & 0.743 [0.657, 0.819] & 0.105 [0.074, 0.141] & 0.111 & +0.006 [\m0.002, +0.012] & \m0.005 [\m0.010, \m0.001] \\
+\midrule
+Map-only baseline & 0.721 [0.636, 0.808] & 0.110 [0.078, 0.147] & 0.111 & +0.011 [+0.003, +0.018] & \\
+Logistic baseline & 0.768 [0.694, 0.843] & 0.106 [0.073, 0.143] & 0.108 & +0.006 [+0.001, +0.012] & \m0.005 [\m0.009, +0.001] \\
+Logistic, all pre-shot & 0.815 [0.744, 0.881] & 0.098 [0.068, 0.133] & 0.112 & \m0.001 [\m0.008, +0.004] & \m0.012 [\m0.021, \m0.004] \\
+StatsBomb xG & 0.792 [0.704, 0.867] & 0.100 [0.069, 0.136] & 0.100 & & \m0.011 [\m0.018, \m0.003] \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+The fair comparison is the map-only baseline, which knows exactly the geometry the drawing shows. Against it, every
+frontier VLM ties, and Carbon is slightly but significantly better ($-0.005$ [$-0.010$, $-0.001$]), from pixels alone.
+The VLMs also see what the map-only model ignores (the keeper's position and every other player), which may explain
+Carbon's edge. The logistic baseline, which also knows whether the shot was a header, improves on the map-only model by
+0.005 ($p = 0.09$), and StatsBomb improves on it by 0.011 ($p = 0.003$). Most of the distance between the VLMs and
+StatsBomb is therefore information the picture does not contain, a point Section 3.4 tests directly. Figure E1 in
+the appendix summarises every condition as paired differences.
+
+Ranking and level can diverge. Among models with AUC 0.72--0.74, the mean predicted xG ranges from 0.101 (Neon) to
+0.167 (Gemini 3.8 Flash), against 0.141 observed in this goal-rich sample and 0.106 over all shots. Two caveats apply
+to the top tier. ``Not significantly worse'' is not equivalence: the upper interval bounds still allow gaps of
+0.012--0.019 Brier. And the verdict is fragile: Carbon with the body part added has a better Brier score (0.104) but a
+paired interval that excludes zero ($+0.004$ [$+0.000$, $+0.008$]).
+
+
+\subsection{Where the models err: headers and open goals}
+
+Figure 1 shows mean predicted xG by distance. Beyond 18 yards the frontier models agree closely with StatsBomb; the
+disagreement sits inside 12 yards. In the abstract version of this study we described this as a close-range error.
+Splitting by body part shows it is mostly a header error (Table 3). Of the 77 shots from 6--12 yards, 45 are headers.
+StatsBomb rates them at 0.10 on average and 11\% went in, but the drawing cannot show that a shot is a header, so the
+VLMs rate them like foot shots from the same spot: 0.22 for the average of the five frontier models (Carbon, Neon,
+GPT-6.2 Astra, Opus, Hydrogen). The map-only baseline, which also lacks the body part, makes the same mistake (0.20).
+On foot shots from the same distance the models are, if anything, slightly below StatsBomb.
+
+\begin{table}[H]
+\centering
+\caption{Table 3. Mean predicted xG at 6--12 yards, by body part. Observed rates with 95\% match-clustered intervals.
+Frontier = mean of Carbon, Neon, GPT-6.2 Astra, Opus and Hydrogen.}
+\small
+\begin{tabular}{l c c}
+\toprule
+ & Headers (45 shots, 5 goals) & Foot shots (32 shots, 9 goals) \\
+\midrule
+Observed goal rate & 0.11 [0.02, 0.22] & 0.28 [0.14, 0.44] \\
+StatsBomb xG & 0.10 & 0.27 \\
+Logistic baseline (knows headers) & 0.11 & 0.29 \\
+Map-only baseline & 0.20 & 0.21 \\
+\midrule
+Claude Opus 5.5 & 0.23 & 0.22 \\
+Gemini 4 Carbon & 0.19 & 0.21 \\
+GPT-6.2 Astra & 0.30 & 0.30 \\
+Frontier mean & 0.22 & 0.23 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The header bias is large but costs little Brier, because most headers miss and a miss rated 0.22 instead of 0.10 is a
+small squared error. The larger cost comes from the other direction: close-range foot shots that went in. The shots
+with no opponent in the triangle between ball and posts (8 shots, 5 goals) are rated 0.32 by the frontier models
+against StatsBomb's 0.49. In a regression of the per-shot gap on shot features, a keeper further off his line lowers
+the models' xG relative to StatsBomb ($-0.019$ per standard deviation [$-0.028$, $-0.011$]). Foot shots in open play
+contribute $+0.0048$ [$+0.0005$, $+0.0096$] to the frontier mean's Brier gap, the only group whose contribution is
+significant; headers contribute $+0.0028$ [$-0.0041$, $+0.0079$]. The models often see the situation correctly and
+still under-rate it: when a model's rationale says the keeper is off his line or out of position, its xG for that
+shot is still 0.08--0.24 below StatsBomb's on average (Figure 2 shows examples). The errors are shared: the five models' per-shot gaps to
+StatsBomb correlate at a median of 0.82, so the hard shots are hard for every model.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/figure_frontier.png}
+\caption{Figure 1. (a) Mean predicted xG by shot distance for Claude Opus 5.5, Gemini 4 Carbon, GPT-6.2 Astra and
+StatsBomb xG; grey bars show
+the observed goal rate (the 12--18 yard rate of 23\% is above every model, StatsBomb included, which we read as
+sampling variation). (b) Calibration by predicted-xG quintile; the dotted line is perfect calibration. With 42 goals,
+single points are noisy.}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.78\linewidth]{figures/figure_error_gallery.png}
+\caption{Figure 2. The largest consensus disagreements with StatsBomb xG (all five frontier models on the same side).
+Top two rows: over-estimates, all headers from 7--13 yards. Bottom two rows: under-estimated close-range goals, often
+with the goalkeeper off his line or out of position. Images are cropped for display; the models saw the full half pitch.}
+\end{figure}
+
+\subsection{Seeing versus judging}
+
+Do the models misread the picture, or read it correctly and judge the chance wrongly? We test this in three ways.
+
+\textbf{Measuring only.} In a separate request, each model was asked only to read three numbers off the same image:
+the distance to the centre of the goal, the angle between the posts and the number of opponents in the shooting
+triangle, with the real dimensions of the pitch markings given for scale. The map-only baseline then scored these
+readings exactly as it scores the true values, which splits each model's gap to the map-only baseline into two parts:
+\begin{equation}
+\underbrace{B_{\text{direct}} - B_{\text{map}}}_{\text{total}} =
+\underbrace{(B_{\text{hybrid}} - B_{\text{map}})}_{\text{misreading the image}} +
+\underbrace{(B_{\text{direct}} - B_{\text{hybrid}})}_{\text{judgment}},
+\end{equation}
+where $B$ is the Brier score of the model's own xG (direct), of the map-only model on the model's readings (hybrid),
+and of the map-only model on the true geometry (map). The models read the drawing almost exactly (Table 4): distance to
+within 0.07--0.13 yards and angle to within half a degree. That is under a pixel (Opus: 0.65 pixels on average); when we shrank the images to 70\%
+for 30 shots, the error in pixels stayed the same (0.65 vs 0.70 px), so the readings really come from the image.
+Counting opponents is the weak spot (83--91\% exact). Scored by the map-only model, the readings perform like the true
+geometry, and the judgment terms are small and not significant.
+
+\begin{table}[H]
+\centering
+\caption{Table 4. Measuring only. Errors of the readings against the true geometry, and the decomposition of Equation
+(4) in Brier score. Carbon measured the first 150 shots of the sample (its measurements used about 3,700 thinking tokens
+each).}
+\small
+\setlength{\tabcolsep}{4pt}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{l c c c c c c}
+\toprule
+Model & Shots & Distance MAE & Angle MAE & Opponents exact & Misreading [95\% CI] & Judgment [95\% CI] \\
+\midrule
+Claude Opus 5.5 & 298 & 0.12 yd & 0.4$^\circ$ & 83\% & +0.002 [\m0.000, +0.004] & \m0.001 [\m0.007, +0.005] \\
+GPT-6.2 Astra & 298 & 0.07 yd & 0.2$^\circ$ & 91\% & +0.001 [\m0.000, +0.002] & \m0.003 [\m0.012, +0.005] \\
+Gemini 4 Carbon & 150 & 0.13 yd & 0.3$^\circ$ & 83\% & +0.002 [\m0.000, +0.005] & \m0.005 [\m0.011, +0.001] \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\textbf{Measure, then estimate.} The models measure carefully when asked to measure, but they think far less when
+asked for an xG. We therefore asked GPT-6.2 Astra to take the three measurements and then give its xG, in one request.
+Its readings were as precise as before (0.07 yards), but its xG did not improve (Brier 0.110 vs 0.108; $+0.002$
+[$-0.000$, $+0.005$]). At 6--12 yards it still predicted 0.30--0.31, while the map-only model applied to its own
+readings from the same response gives 0.19--0.21. Its high close-range level is judgment, not perception.
+
+\textbf{Coordinates as text.} Giving the positions as numbers instead of a picture left both models' Brier scores
+unchanged (Opus $+0.000$ [$-0.005$, $+0.005$]; Carbon $+0.000$ [$-0.004$, $+0.005$]). Opus's level dropped across the
+board (mean xG 0.109 to 0.082), moving shots it already rated below StatsBomb further away, so the change is a shift,
+not a correction. Carbon's change at 6--12 yards ($-0.011$ [$-0.026$, $+0.008$]) is too uncertain to read either way.
+
+Together: the drawing is readable, and reading it is not what separates the VLMs from the statistical models. The gap
+is missing information and judgment.
+
+\subsection{What extra information buys}
+
+Table 5 adds information as text. Telling the models the body part fixes the header level: mean xG on headers falls
+from 0.211 to 0.141 for Opus and from 0.185 to 0.117 for Carbon, toward the observed 0.111 and StatsBomb's 0.098,
+while foot shots do not move. The overall Brier score barely changes ($-0.001$ and $-0.002$, not significant), as
+expected from Section 3.2: the header bias is large but cheap. Adding every pre-shot attribute helps more. Carbon and
+GPT-6.2 Astra reach Brier 0.099, level with StatsBomb ($-0.000$ and $-0.001$). But a logistic model given the same
+attributes reaches 0.098, so the VLMs' judgment is not better than a simple statistical model with the same inputs.
+With the numbers in hand, the models also stop reasoning at length: Opus used about 16 thinking tokens per shot,
+against about 160 with the image alone.
+
+\begin{table}[H]
+\centering
+\caption{Table 5. Brier score (AUC) as information is added. Logistic = the map-only baseline, the logistic baseline and
+the all-features model in rows 1--3. Last block: $\Delta$Brier of each VLM against the logistic model with the same
+information (negative favours the VLM).}
+\small
+\setlength{\tabcolsep}{4pt}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{l c c c c}
+\toprule
+Information & Logistic & Claude Opus 5.5 & Gemini 4 Carbon & GPT-6.2 Astra \\
+\midrule
+Image geometry only & 0.110 (0.721) & 0.111 (0.721) & 0.105 (0.743) & 0.108 (0.733) \\
++ body part & 0.106 (0.768) & 0.110 (0.729) & 0.104 (0.758) & not run \\
++ all pre-shot attributes & 0.098 (0.815) & 0.104 (0.758) & 0.099 (0.785) & 0.099 (0.781) \\
+StatsBomb xG & 0.100 (0.792) & & & \\
+\midrule
+VLM $-$ logistic, image only & & +0.001 [\m0.006, +0.008] & \m0.005 [\m0.010, \m0.001] & \m0.002 [\m0.011, +0.006] \\
+VLM $-$ logistic, + body part & & +0.004 [\m0.004, +0.013] & \m0.002 [\m0.007, +0.002] & \\
+VLM $-$ logistic, all attributes & & +0.006 [\m0.001, +0.013] & +0.001 [\m0.004, +0.008] & +0.001 [\m0.005, +0.007] \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\subsection{Examples, reruns and recalibration}
+
+Showing the models labelled examples did not help. For Opus and Carbon, with $k = 1$, 5 and 10 examples from shots
+outside the test sample and two independently drawn example sets, every run is within $\pm 0.0035$ Brier of zero-shot,
+the same size as simply asking again (reruns: Opus $+0.002$, $p = 0.26$; Carbon $+0.001$, $p = 0.49$). The one
+significant difference, Opus with one example from the second set ($+0.003$, $p = 0.03$), goes in the wrong direction.
+
+Post-hoc recalibration fitted on labelled shots (Platt scaling and isotonic regression, cross-validated by match [19,
+20]) changes the frontier models by at most 0.007 in either direction, none significantly. Only Gemma improves
+substantially (Brier 0.190 to 0.121): its problem is mostly its overall level, which a monotone map can fix.
+
+\subsection{Do the models remember these shots?}
+
+The 2022 World Cup is heavily documented, so frontier models may have read about these shots. We probed 84 shots: all
+42 goals in the evaluation set and 42 random misses.
+
+Told only the match, the half and minute, and the shooter, with no image and no positions, Opus, Carbon and GPT-6.2
+Astra said correctly whether each of the 84 shots went in: 42 of 42 goals and 42 of 42 misses (AUC 1.000, against 0.790
+for StatsBomb xG on the same shots). They claimed to remember every goal but only 10--57\% of the misses, and their
+notes show how they classified the rest: knowing a match's goals and when they were scored rules out every other shot.
+Asked for an xG ``regardless of the outcome'' in this setting, Opus's values separated goals from misses better than
+StatsBomb's (AUC 0.898 vs 0.790, $p = 0.002$): the known outcome leaks into the estimate.
+
+From the drawings alone, identification is rare. Asked whether it recognises the shot and for a best guess of the
+match and shooter, Opus never guessed and GPT-6.2 Astra's guesses were at chance. Gemini 4 Carbon's three claimed
+recognitions were all wrong, but its low-confidence best guesses named the shooter of four famous goals (Messi twice,
+Giroud, Asano), above the chance rate of about 1\% ($p = 0.002$). Its image-only xG for these goals shows no sign of
+recall: three were at or below StatsBomb's values (for example 0.03 vs 0.034 for Messi against Mexico) and one above
+it (0.24 vs 0.17). Removing every shot with a claimed recognition or any correct guess (18 shots) changes any model's
+Brier gap to StatsBomb by at most 0.002. The image-only results therefore measure estimation,
+not recall. A benchmark on real broadcast footage would be different: score bars, kits, faces and stadiums identify the
+match and the moment.
+
+% ------------------------------------------------------------------
+\section{Discussion}
+
+\textbf{What the models can do.} From a schematic drawing and one paragraph of instructions, the newest VLMs produce
+xG values that rank and calibrate as well as a logistic model that knows the exact geometry, and come within about
+0.006--0.009 Brier of a commercial model. They read the drawing almost perfectly, and they explain their estimates in
+words that match the picture. For analysts this makes a VLM a plausible explainer of chances and a quick estimator
+where no xG model exists.
+
+\textbf{What they cannot do.} They do not out-judge statistics. Given the full set of pre-shot attributes, a logistic regression
+fitted on about 1,140 shots is as accurate as every VLM given the same attributes, and examples labelled with outcomes
+do not teach the models the base rates. Their
+errors are systematic and interpretable: shots they cannot see as headers are over-rated, and open goals created by a
+keeper out of position are under-rated even when the model says the keeper is out of position. The first error is
+information, fixed by one line of text; the second is judgment.
+
+\textbf{Practical implications.} A hybrid design is the safest use of a VLM today: let it read the scene, and let a
+statistical model turn the readings into a probability. Our measuring results show that the reading step is reliable on
+clean drawings. Cost is modest: a 300-shot run cost \$1.23--\$4.03 depending on the model, but reasoning effort at the
+same nominal setting varied more than twentyfold (about 25 to 590 thinking tokens per shot), so cost should be measured per model.
+
+\textbf{Benchmark hygiene.} Models that have read about a tournament can recall its outcomes. Any benchmark built on
+famous matches, especially on real footage, needs an identification check before a high score can be read as
+estimation.
+
+\subsection{Limitations}
+
+\begin{itemize}
+  \item \textbf{Sample size.} 298 shots with 42 goals give wide marginal intervals; the paired tests are tighter but
+  small effects remain uncertain. The sample is goal-rich by chance (0.141 vs 0.106).
+  \item \textbf{Multiple comparisons and selection.} The main table alone contains 99 paired tests with no correction,
+  and Carbon was chosen as the best Gemini 4 model on the same shots. Treat single $p$-values near 0.05 with caution.
+  \item \textbf{Rankings can flip.} On all 1,430 shots StatsBomb beats the all-features logistic model (AUC 0.815 vs
+  0.790; Brier 0.0762 vs 0.0805); on the 298-shot sample the order is reversed.
+  \item \textbf{Non-determinism.} API answers vary between runs; we measured this with one rerun per model, not with
+  many.
+  \item \textbf{Unknown training data.} We do not know whether StatsBomb's model was trained on these matches, or which
+  match reports the VLMs have read; data provenance matters for xG comparisons [7].
+  \item \textbf{Drawings, not footage.} Our images are clean renderings of coordinates. Real broadcast frames add
+  camera angle, occlusion and identity cues, and the reading step would be harder.
+  \item \textbf{Prices.} The Gemini and OpenAI prices behind our cost figures come from third-party sources.
+\end{itemize}
+
+\subsection{Future work}
+
+We have prepared a pilot on real broadcast frames of 30 of the same shots, with the identification probe run on the
+same frames, and a few-shot study of the open-weight Gemma model. Other competitions in the StatsBomb open data, with
+less famous matches, would test transfer and reduce the risk of recall. Video and player pose [13, 14] would give the
+models what a drawing cannot: body part, body shape and ball height.
+
+% ------------------------------------------------------------------
+\section{Conclusion}
+
+General-purpose vision-language models can estimate expected goals from a picture of the shot. The best of them are
+not significantly worse than StatsBomb's commercial model and match a logistic model that sees the same geometry. What
+separates them from the best statistical models is not seeing but knowing: information the picture lacks, above all
+the body part, and judgment that, given the same inputs, is no better than a logistic regression. For practitioners,
+the most useful VLM is one that reads the scene and leaves the probability to a model trained on outcomes.
+
+% ------------------------------------------------------------------
+\section*{References}
+
+\begin{enumerate}[label={[\arabic*]},leftmargin=2.2em,itemsep=3pt]
+  \item Pollard, R., \& Reep, C. (1997). Measuring the effectiveness of playing strategies at soccer. \textit{Journal of
+  the Royal Statistical Society: Series D (The Statistician)}, 46(4), 541--550.
+  \item Ensum, J., Pollard, R., \& Taylor, S. (2005). Applications of logistic regression to shots at goal in association
+  football. In T. Reilly, J. Cabri \& D. Ara\'ujo (Eds.), \textit{Science and Football V} (pp. 211--218). Routledge. [CHECK pages]
+  \item Brechot, M., \& Flepp, R. (2020). Dealing with randomness in match outcomes: How to rethink performance
+  evaluation in European club football using expected goals. \textit{Journal of Sports Economics}, 21(4), 335--362.
+  \item Lucey, P., Bialkowski, A., Monfort, M., Carr, P., \& Matthews, I. (2014). ``Quality vs quantity'': Improved shot
+  prediction in soccer using strategic features from spatiotemporal data. \textit{MIT Sloan Sports Analytics Conference}.
+  \item Anzer, G., \& Bauer, P. (2021). A goal scoring probability model for shots based on synchronized positional and
+  event data in football (soccer). \textit{Frontiers in Sports and Active Living}, 3, 624475.
+  \item Mead, J., O'Hare, A., \& McMenemy, P. (2023). Expected goals in football: Improving model performance and
+  demonstrating value. \textit{PLOS ONE}, 18(4), e0282295.
+  \item Robberechts, P., \& Davis, J. (2020). How data availability affects the ability to learn good xG models. In
+  \textit{Machine Learning and Data Mining for Sports Analytics (MLSA 2020)}, CCIS 1324. Springer.
+  \item Davis, J., \& Robberechts, P. (2024). Biases in expected goals models confound finishing ability. arXiv:2401.09940.
+  \item Franks, A., D'Amour, A., Cervone, D., \& Bornn, L. (2016). Meta-analytics: Tools for understanding the
+  statistical properties of sports metrics. \textit{Journal of Quantitative Analysis in Sports}, 12(4), 151--165.
+  \item Decroos, T., Bransen, L., Van Haaren, J., \& Davis, J. (2019). Actions speak louder than goals: Valuing player
+  actions in soccer. \textit{Proceedings of KDD 2019}, 1851--1861.
+  \item Fern\'andez, J., Bornn, L., \& Cervone, D. (2019). Decomposing the immeasurable sport: A deep learning expected
+  possession value framework for soccer. \textit{MIT Sloan Sports Analytics Conference}.
+  \item Baron, E., Sandholtz, N., Pleuler, D., \& Chan, T. C. Y. (2024). Miss it like Messi: Extracting value from
+  off-target shots in soccer. \textit{Journal of Quantitative Analysis in Sports}, 20(1). [CHECK pages]
+  \item Somers, V., et al. (2024). SoccerNet game state reconstruction: End-to-end athlete tracking and identification
+  on a minimap. \textit{CVPR Workshops (CVsports)}.
+  \item Once upon a goal: Towards orientation-based shot metrics in football (xGHub) (2026). \textit{Computer Vision and
+  Image Understanding}. [CHECK authors, volume]
+  \item StatsBomb (2024). StatsBomb Open Data. \url{https://github.com/statsbomb/open-data} (2022 FIFA World Cup,
+  competition 43, season 106). [CHECK year and attribution wording required by StatsBomb]
+  \item Rowlinson, A., et al. mplsoccer: Football pitches in Matplotlib, version 1.8.1.
+  \url{https://github.com/andrewRowlinson/mplsoccer}. [CHECK]
+  \item Gemma Team, Google DeepMind (2026). Gemma 4 technical report. arXiv:2607.02770. [CHECK]
+  \item Model documentation: Anthropic, Claude Opus 5.5 and Claude Sonnet 5.5; Google, Gemini 3.8 Flash and Gemini 4
+  (Carbon, Neon, Hydrogen); OpenAI, GPT-6.2 Astra. Accessed November 2026. [CHECK: cite each provider's model card]
+  \item Platt, J. (1999). Probabilistic outputs for support vector machines and comparisons to regularized likelihood
+  methods. In \textit{Advances in Large Margin Classifiers} (pp. 61--74). MIT Press.
+  \item Zadrozny, B., \& Elkan, C. (2002). Transforming classifier scores into accurate multiclass probability estimates.
+  \textit{Proceedings of KDD 2002}, 694--699.
+  \item Efron, B., \& Tibshirani, R. J. (1993). \textit{An Introduction to the Bootstrap}. Chapman \& Hall.
+  \item Brier, G. W. (1950). Verification of forecasts expressed in terms of probability. \textit{Monthly Weather
+  Review}, 78(1), 1--3.
+\end{enumerate}
+
+% ------------------------------------------------------------------
+\section*{Appendix}
+
+\subsection*{A. Prompts}
+
+\textbf{Zero-shot prompt} (identical for every model; the context slot is empty):
+{\footnotesize
+\begin{verbatim}
+You are a professional football (soccer) analyst.
+The image shows a shot at the moment it is taken, drawn on a half pitch with the goal at the top.
+Gold star = shooter. Blue circles = shooter's teammates. Red circles = opponents.
+Orange square = opposing goalkeeper.
+Estimate the probability that this shot results in a goal (expected goals, xG),
+assuming an average professional finisher.
+Reply with JSON only: {"xg": <number between 0 and 1>, "reason": "<one short sentence>"}
+\end{verbatim}
+}
+
+\textbf{Body part.} The line ``Body part used: \textit{Head}.'' is inserted before ``Estimate the probability''.
+
+\textbf{All pre-shot features.} A block in the same slot, headed ``Shot details from the event data (recorded before
+the ball was struck)'', listing body part, technique, shot type and play pattern; first-time, one-on-one, open goal,
+under pressure, aerial duel won and after a dribble (yes/no); the assist (none, cross, cut-back, through ball, switch,
+set-piece delivery, height); distance, angle, opponents in the triangle and outfield opponents within 2 yards; and the
+keeper's distance from the goal line and from the shooter. Never the outcome, anything after the strike, or StatsBomb's
+xG.
+
+\textbf{Coordinates as text.} The three lines describing the image are replaced by: ``Below are the positions of the
+players at the moment a shot is taken, as (x, y) coordinates in yards. The pitch is 120 x 80 yards; the goal being
+attacked is at x = 120, with the posts at y = 36 and y = 44.'', followed by the shooter, the opposing goalkeeper, the
+other opponents and the teammates as coordinates to one decimal. No roles, no body part, nothing derived.
+
+\textbf{Few-shot.} Each example drawing is followed by ``Outcome: GOAL'' or ``Outcome: NO GOAL''; the test drawing and
+the zero-shot prompt follow, with one added line: ``The earlier images are example shots drawn the same way, each
+followed by what actually happened; the last image is the shot to evaluate.''
+
+\textbf{Measuring.} The legend lines, the scale from the pitch markings (pitch 80 yards wide, penalty area 18 x 44,
+six-yard box 6 x 20, penalty spot 12 yards, goal 8 yards), then a request for the distance to the centre of the goal in
+yards, the angle between the posts in degrees, and the number of opponents (red and orange) inside the shooter--posts
+triangle. ``Measure, then estimate'' inserts the same instructions before the estimate request and adds the three
+readings to the JSON.
+
+\textbf{Memory probes.} Probe A: the zero-shot drawing and legend, then whether the model recognises the shot and a best
+guess of competition, year, teams and shooter with a confidence. Probe B: text only (stage, teams and date; the match
+clock and half; the minute as written in match reports; the shooter's name and team), asking whether the model
+remembers the shot, whether it was scored, the probability it was scored, and its xG ``regardless of the outcome''.
+Match, date, minute and player names never appear in any xG prompt.
+
+\subsection*{B. Few-shot example sets}
+
+Examples come from the 1,130 shots outside the 300-shot test sample (110 goals). The sets are nested ($k = 1 \subset 5
+\subset 10$). $k = 1$: one 12--18 yard miss. $k = 5$: one example per distance band (under 6, 6--12, 12--18, 18--25,
+25+ yards), one of them a goal. $k = 10$: two per band, two goals and eight misses. Examples are drawn at random within
+these rules with a recorded seed (set A: seed 1; set B: seed 2), so the two sets differ only by the draw. One set-B
+example comes two seconds after a test shot in the same attack (Ghana match); it appears only in the $k = 10$ set-B
+runs.
+
+\subsection*{C. Logistic baseline coefficients by fold}
+
+\begin{table}[H]
+\centering
+\caption{Table C1. Coefficients (log-odds per unit) of the logistic baseline in Equation (1). Each fold model predicts
+the shots of its own matches and was trained on the other four folds.}
+\small
+\begin{tabular}{l c c c c c}
+\toprule
+Fit & Intercept & Distance (per yd) & Angle (per rad) & Header & Opponents in triangle \\
+\midrule
+Fold 1 & \m0.171 & \m0.100 & +1.062 & \m1.205 & \m0.470 \\
+Fold 2 & \m0.337 & \m0.103 & +1.184 & \m1.278 & \m0.379 \\
+Fold 3 & \m0.339 & \m0.094 & +1.253 & \m1.006 & \m0.564 \\
+Fold 4 & \m0.660 & \m0.075 & +1.247 & \m1.095 & \m0.525 \\
+Fold 5 & \m0.051 & \m0.099 & +1.349 & \m1.129 & \m0.634 \\
+All 1,430 shots & \m0.358 & \m0.093 & +1.265 & \m1.163 & \m0.512 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection*{D. Cost and reasoning effort}
+
+\begin{table}[H]
+\centering
+\caption{Table D1. API cost of one 300-shot zero-shot run and thinking tokens per shot, from the providers' token
+counts. Gemini and OpenAI prices are from third-party sources. All runs since November 27, 2026 (9,093 API calls, none
+failed) cost \$85.38 in total; the cost of the four original runs is not recorded.}
+\small
+\begin{tabular}{l c c}
+\toprule
+Model & Cost per 300 shots & Thinking tokens per shot \\
+\midrule
+Gemini 4 Carbon & \$1.23 & 107 \\
+GPT-6.2 Astra & \$1.78 & 25 \\
+Gemini 4 Hydrogen & \$1.97 & 572 \\
+Claude Opus 5.5 (rerun) & \$1.99 & 159 \\
+Gemini 4 Neon & \$4.03 & 593 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection*{E. Additional figures and reproducibility}
+
+Figure E1 shows every condition as paired differences, and Figure E2 the AUC and Brier scores with their marginal
+intervals. Code, prompts, every model
+answer and API log, and all tables are available in the project repository [CHECK: link or ``available on request'' for
+blind review].
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\linewidth]{figures/figure_paired.png}
+\caption{Figure E1. Paired Brier differences against StatsBomb xG (left) and the logistic baseline (right) for every
+reference and every VLM condition. Lines: 95\% match-clustered bootstrap intervals (the same 2,000 resamples of matches
+for every row). Filled markers: the interval excludes zero. Black: statistical references; blue: VLM runs.}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\linewidth]{figures/figure_forest.png}
+\caption{Figure E2. AUC (left) and Brier score (right) with 95\% match-clustered bootstrap intervals for every
+condition. Marginal intervals overlap because all runs share the same shots; the paired differences in Figure E1 are much
+tighter.}
+\end{figure}
+
+\end{document}
